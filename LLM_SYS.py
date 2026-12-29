@@ -377,7 +377,7 @@ class BioBrainAgent:
         2. 🧹 剔除假实体与事件节点（极度重要）：如果发现初次提取的字典里有诸如 "p53-MDM2 interaction", "MDM2 overexpression", "apoptosis activation" 等描述【关系、状态或事件】的词组被错误地当成了实体，请直接将它们【彻底删除】！实体必须是纯粹的物质名词。{abstract_reflection_prompt}{state_reflection_prompt}
         3. 实体去重合并：将不同叫法但指代同一概念的实体强制合并。绝对不能出现多个本质上都是 p53 的独立节点（除非是 mutant vs wild-type{' 或符合上述条件的分化状态/定位节点' if enable_state_splitting else ''}这样在作用上不同的明确对比）。
         4. 📏 标准名精简压缩：如果标准名称过长，请必须将其缩短概括（优先使用官方简写，如 "p53"），并将原来的长名称移入 aliases 中！
-        5. 别名瘦身去噪：初次提取的 aliases 中可能混入了大量垃圾信息（如 "p53 protein", "endogenous MDM2", "~53"）。请大刀阔斧地剔除这些带有无意义修饰词的噪音，每个实体只保留最核心的学术同义词！
+        5. 别名瘦身去噪：剔除无意义修饰词噪音（如 "p53 protein", "endogenous MDM2", "~53"），以及非等价概念（检测抗体/染料/试剂、上位通路或过程总称、不同聚集/修饰/剪切形态等），每个实体只保留真正指代同一概念的学术同义词！
         6. 拆分错误合并：发现功能截然相反的实体（如突变型和野生型）被合并时，必须将其拆分为独立实体。
         {language_instruction}
         
@@ -417,7 +417,7 @@ class BioBrainAgent:
                         break
 
         state_rel_rule = (
-            "\n        6. 🧬【精确指向状态节点】：若实体字典中同时包含母实体（如 `tau`、`AKT`）和带 `[state]` 尾缀的独立状态节点（如 `tau [oligomer]`、`AKT [p-Ser473]`），请依据原文严格指向**对应的具体状态节点 `standard_name`**，不要偷懒全部连回母实体；仅当原文描述的是总蛋白/未区分状态时才连向母实体。"
+            "\n        6. 🧬【精确指向状态节点】：若实体字典中同时包含母实体（如 `X`）和带 `[state]` 尾缀的独立状态节点（如 `X [state]`），请依据原文严格指向对应的具体节点 `standard_name`；仅当原文未区分状态时才连向母实体。"
             if has_state_in_dict else ""
         )
 
@@ -432,17 +432,12 @@ class BioBrainAgent:
            - 关系方向必须严格规定为：`source` 为上位/宏观/整体/分类父类，`target` 为下位/微观/组成部分/亚基/分类子类（即：父 (上位) ─[包含]▶ 子 (下位)）。
            - 🚨【严禁方向颠倒与循环从属】：严禁将微观分子或下位子类作为 source 反向包含上位父类；绝对禁止在两实体间同时提取双向互相包含。
         3. 你的输出中，"source" 和 "target" 必须严格使用字典中提供的【standard_name】！不要使用文中的原词或别名，从而保证图谱节点的统一。
-        4. 【⚠️ 反向实验干预与否定句极性规则（极其重要，切勿直觉反判！）】：
-           - 反向干预（敲降/敲除/缺失/沉默 `knockdown / KO / loss / depletion / silencing of A`）：看结果**反推 A 本身的真实功能**！
-             * 例1：`"knockdown of PSME2 increased fragment accumulation"` → 去掉 PSME2 导致碎片升高 → **PSME2 对碎片是 `"负作用"`**（绝不能因看到 `increased` 就填 `"正作用"`！）。
-             * 例2：`"loss of CUL5 elevated tau levels"` → 缺失 CUL5 导致 tau 升高 → **CUL5 对 tau 是 `"负作用"`**。
-             * 例3：`"depletion of A reduced B"` → 去掉 A 导致 B 降低 → **A 对 B 是 `"正作用"`**。
-           - 否定/无效实验（`"failed to ubiquitinate/bind/activate"`、`"had no effect"`、`"did not alter"`）：**不构成调控关系，严禁标为 `"负作用"`，直接跳过不提取！**
-             * 例4：`"CRL5-SOCS4 failed to ubiquitinate dGAE"` → 无作用 → **跳过不建边**。
+        4. 【极性判定原则】：
+           - 遇到敲降/敲除/缺失/沉默等反向实验干预时，请依据结果反推原实体本身的真实作用方向，不要机械照抄“升高/降低”字面。
+           - 若原文仅表述存在影响/调节/关联而未明说升降方向，只能标为 `"相关"`，严禁猜测 `"正作用"` 或 `"负作用"`。
+           - 若原文明确表示未发生作用或无显著效果，跳过不建边，严禁标为 `"负作用"`。
         5. 只输出合法 JSON 数组格式。格式如下：
         [
-          {{"source": "大肠杆菌", "target": "尿路致病性大肠杆菌", "relation": "包含", "evidence": "UPEC is a pathogenic pathotype of Escherichia coli..."}},
-          {{"source": "PSME2", "target": "25-kDa fragment", "relation": "负作用", "evidence": "knockdown of PSME2 increased fragment accumulation"}},
           {{"source": "标准实体A", "target": "标准实体B", "relation": "正作用/负作用/相关/包含", "evidence": "英文原文"}}
         ]{state_rel_rule}"""
 
@@ -456,6 +451,194 @@ class BioBrainAgent:
         except Exception as e:
             print(f"   ❌ [Step 2/2] 关系抽取阶段请求失败或超时: {e}")
             return []
+
+    def deduplicate_entities_intra_doc(self, entities, enable_state_splitting: bool = False):
+        """Step 2.5a：并发切块汇总后的单篇同义/异名分身轻量去重（仅传入实体名与别名，不传全文）。"""
+        if not entities or len(entities) < 2:
+            return {}
+
+        compact_list = [
+            {"name": e.get("standard_name"), "aliases": e.get("aliases", [])}
+            for e in entities if isinstance(e, dict) and e.get("standard_name")
+        ]
+        name_set = {str(item["name"]).strip() for item in compact_list if item.get("name")}
+        if len(name_set) < 2:
+            return {}
+
+        state_guard_note = (
+            "\n4. 同一母实体的不同修饰位点、互斥亚细胞区室或功能分化形态绝不可合并；若两项确指同一具体状态且仅写法/语序不同（如一项带 `[...]` 尾缀、另一项无尾缀），应优先保留带 `[...]` 的规范名。"
+            if enable_state_splitting else ""
+        )
+
+        prompt = f"""你是一个严谨的生物医学知识图谱实体去重专家。
+        以下是从同一篇文献的多个切块并发提取并汇总后的【实体列表】（含标准名与别名）。
+        由于各切块彼此不可见，可能出现了同一概念的不同写法分身。请找出【完全等价、指代同一实体】的重复项并给出合并映射。
+
+        规则：
+        1. 只合并真正等价的同一概念（同义写法、全称与简称、语序差异或仅格式差异）。
+        2. 严禁合并只是“相关”、属于同一通路/复合物、检测工具与靶蛋白、或整体与部分的概念。
+        3. 不确定时坚决不合并。{state_guard_note}
+
+        只输出一个合法 JSON 字典，键为“要合并掉的重复名”，值为“保留的规范名”；无重复时输出 {{}}：
+        {{"重复实体名": "保留的规范名"}}"""
+
+        try:
+            print("    └─ 🪞 [Step 2.5a] 正在执行单篇同义分身轻量去重...")
+            raw = self._ask_llm(prompt, json.dumps(compact_list, ensure_ascii=False))
+            clean_json = self._clean_json_string(raw)
+            if not clean_json:
+                return {}
+            mapping = json.loads(clean_json)
+            if not isinstance(mapping, dict):
+                return {}
+        except Exception as e:
+            print(f"    ⚠️ [Step 2.5a] 同篇实体去重失败，跳过: {e}")
+            return {}
+
+        safe_map = {}
+        for src_raw, tgt_raw in mapping.items():
+            if not isinstance(src_raw, str) or not isinstance(tgt_raw, str):
+                continue
+            src = src_raw.strip()
+            tgt = tgt_raw.strip()
+            if not src or not tgt or src == tgt:
+                continue
+            if src not in name_set or tgt not in name_set:
+                continue
+
+            if enable_state_splitting:
+                s_base, s_state = self.parse_entity_state_suffix(src)
+                t_base, t_state = self.parse_entity_state_suffix(tgt)
+                # 1) 冲突状态绝不合并
+                if s_state and t_state and s_base.lower() == t_base.lower():
+                    if self._are_clearly_distinct_states(s_state, t_state):
+                        continue
+                # 2) 母实体裸名与其自身带 [state] 的节点绝不合并（防母子吞并）
+                if s_base.lower() == t_base.lower() and bool(s_state) != bool(t_state):
+                    continue
+                # 3) 非同母同义异序时，若一方带 [state] 而另一方不带，优先保留带 [state] 的规范名
+                if s_state and not t_state and s_base.lower() != t_base.lower():
+                    src, tgt = tgt, src
+
+            # 避免形成反向互指环
+            if safe_map.get(tgt) == src:
+                continue
+            safe_map[src] = tgt
+
+        return safe_map
+
+    def verify_relations_with_reflection(self, relations, valid_entities=None, batch_size: int = 25):
+        """Step 2.5b：对照每条关系自带的 evidence 原句进行轻量反思核验（不重读全文）。"""
+        if not relations:
+            return []
+
+        allowed_rels = {"正作用", "负作用", "相关", "包含"}
+        valid_names = set()
+        if valid_entities:
+            for e in valid_entities:
+                if isinstance(e, dict) and e.get("standard_name"):
+                    valid_names.add(str(e["standard_name"]).strip())
+
+        # 仅核验带真实文献证据的边，跳过 AI 合成层级边
+        reviewable_indices = []
+        for idx, rel in enumerate(relations):
+            if not isinstance(rel, dict):
+                continue
+            ev = str(rel.get("evidence", "")).strip()
+            if not ev or ev in ("无", "AI 智能逻辑推导"):
+                continue
+            reviewable_indices.append(idx)
+
+        if not reviewable_indices:
+            return list(relations)
+
+        prompt = """你是一个严谨的生物医学知识图谱关系核验专家。
+        我将提供一组已抽取的关系及其自带的 `evidence` 原句。请逐条**严格依据 `evidence` 原句本身**检查是否存在错误：
+
+        核验标准（仅依据原句事实，勿用外部猜测）：
+        1. 【极性核验】：结合原句的实验干预方式（如敲降/缺失/抑制剂等反向操作）与观测结果，判断 `正作用` / `负作用` 是否正确或被反判。
+        2. 【无方向回退】：若原句仅提及有影响/调节/关联而未明确说明升降方向，请改为 `"相关"`。
+        3. 【无效/否定剔除】：若原句明确表示未能发生作用、无显著差异或无效果，请标记 `"DROP"`。
+        4. 【方向与层级核验】：确认 `source` 与 `target` 方向及 `"包含"`（整体→部分）关系是否正确。
+
+        请严格只输出一个合法 JSON 数组，**仅包含需要修改或删除的条目**（完全正确的条目无需输出；若全部正确则输出 `[]`）：
+        [
+          {"idx": 0, "action": "UPDATE", "relation": "正作用/负作用/相关/包含", "source": "原或修正后的source", "target": "原或修正后的target"},
+          {"idx": 3, "action": "DROP"}
+        ]"""
+
+        actions_by_idx = {}
+        print(f"    └─ 🪞 [Step 2.5b] 正在逐条核验 {len(reviewable_indices)} 条关系的证据一致性...")
+        for start in range(0, len(reviewable_indices), max(1, int(batch_size))):
+            batch_ids = reviewable_indices[start:start + max(1, int(batch_size))]
+            payload = [
+                {
+                    "idx": idx,
+                    "source": relations[idx].get("source", ""),
+                    "target": relations[idx].get("target", ""),
+                    "relation": relations[idx].get("relation", ""),
+                    "evidence": str(relations[idx].get("evidence", ""))[:500]
+                }
+                for idx in batch_ids
+            ]
+            try:
+                raw = self._ask_llm(prompt, json.dumps(payload, ensure_ascii=False))
+                clean_json = self._clean_json_string(raw)
+                if not clean_json:
+                    continue
+                items = json.loads(clean_json)
+                if not isinstance(items, list):
+                    continue
+                batch_set = set(batch_ids)
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    r_idx = item.get("idx")
+                    if not isinstance(r_idx, int) or r_idx not in batch_set:
+                        continue
+                    actions_by_idx[r_idx] = item
+            except Exception as e:
+                print(f"    ⚠️ [Step 2.5b] 关系核验批次失败，保留原关系: {e}")
+
+        updated = []
+        drop_count = 0
+        fix_count = 0
+        for idx, rel in enumerate(relations):
+            act = actions_by_idx.get(idx)
+            if not act:
+                updated.append(rel)
+                continue
+            action_type = str(act.get("action", "KEEP")).strip().upper()
+            if action_type == "DROP":
+                drop_count += 1
+                continue
+            if action_type == "UPDATE":
+                new_rel = dict(rel)
+                cand_rel = str(act.get("relation", "")).strip()
+                if cand_rel in allowed_rels:
+                    new_rel["relation"] = cand_rel
+                cand_src = str(act.get("source", "")).strip()
+                cand_tgt = str(act.get("target", "")).strip()
+                if cand_src and (not valid_names or cand_src in valid_names):
+                    new_rel["source"] = cand_src
+                if cand_tgt and (not valid_names or cand_tgt in valid_names):
+                    new_rel["target"] = cand_tgt
+                if new_rel.get("source") == new_rel.get("target"):
+                    drop_count += 1
+                    continue
+                if (
+                    new_rel.get("relation") != rel.get("relation")
+                    or new_rel.get("source") != rel.get("source")
+                    or new_rel.get("target") != rel.get("target")
+                ):
+                    fix_count += 1
+                updated.append(new_rel)
+            else:
+                updated.append(rel)
+
+        if fix_count or drop_count:
+            print(f"    ✅ [Step 2.5b] 关系核验完成：修正 {fix_count} 条，剔除 {drop_count} 条。")
+        return updated
 
     def verify_and_clean_abstract(self, raw_abstract):
         """大模型保安：只做判断题，绝对不碰原文本！"""

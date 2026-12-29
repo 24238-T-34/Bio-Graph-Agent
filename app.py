@@ -335,6 +335,7 @@ def load_config():
         "ENABLE_EDITOR": True, "enable_abstract_entities": False,
         "ENABLE_AI_CLEANER": True, "enable_concept_synthesis": False,
         "enable_state_splitting": False,
+        "enable_post_reflection": False,
         "ui_language": "zh",
         "vision_strategy": "opt_off",
         "vision_match_keyword": "",
@@ -387,7 +388,7 @@ def save_config():
     config_keys = [
         "api_provider", "custom_base_url", "selected_model_id", "selected_model_name", "custom_model_id", "model_suffix",
         "search_database", "is_summary_only", "use_reflection", "append_mode", "enable_relation_grounding",
-        "concurrency_workers", "ENABLE_EDITOR", "ENABLE_AI_CLEANER", "enable_abstract_entities", "enable_concept_synthesis", "enable_state_splitting", "ui_language",
+        "concurrency_workers", "ENABLE_EDITOR", "ENABLE_AI_CLEANER", "enable_abstract_entities", "enable_concept_synthesis", "enable_state_splitting", "enable_post_reflection", "ui_language",
         "vision_strategy", "vision_match_keyword", "vision_model_choice", "vision_model_suffix", "custom_vision_model_id",
         "active_project_id"
     ]
@@ -2155,6 +2156,14 @@ UI_TEXT.setdefault("toggle_state_splitting", {
 UI_TEXT.setdefault("toggle_state_splitting_help", {
     "zh": "默认关闭以保持稳定抽取。开启后，仅当同一分子因修饰位点、突变或亚细胞定位改变而产生不同/相反效应时，才拆分为独立新节点（如 AKT [p-Ser473]），绝不改写原母节点名；无差异修饰默认回归母节点。",
     "en": "Off by default for stability. When enabled, splits molecules into new nodes with [state] suffixes (e.g. AKT [p-Ser473]) only when distinct modifications or localizations cause different or opposite effects. Never renames the original parent node."
+})
+UI_TEXT.setdefault("toggle_post_reflection", {
+    "zh": "🪞 2.5 层同篇质检反思（去重+关系核验）",
+    "en": "🪞 Stage 2.5 Intra-Doc Reflection (Dedup + Relation Audit)"
+})
+UI_TEXT.setdefault("toggle_post_reflection_help", {
+    "zh": "默认关闭。开启后，在单篇切块并发汇总完成后执行两次轻量反思（不重读全文）：① 合并同篇异名分身实体；② 逐条对照自带 evidence 原句核验关系极性、无方向回退与否定剔除。",
+    "en": "Off by default. After concurrent chunk merging, runs two lightweight passes without re-reading full text: (1) deduplicate intra-document synonymous entity splits; (2) verify each relation polarity and validity against its evidence quote."
 })
 
 
@@ -4021,6 +4030,16 @@ with left_col:
             on_change=save_config
         )
         effective_concept_synthesis = enable_concept_synthesis if enable_abstract_entities else False
+        if "enable_post_reflection" not in st.session_state:
+            st.session_state["enable_post_reflection"] = False
+        enable_post_reflection = st.toggle(
+            t("toggle_post_reflection"),
+            value=st.session_state.get("enable_post_reflection", False),
+            key="enable_post_reflection",
+            help=t("toggle_post_reflection_help"),
+            persist_state="session",
+            on_change=save_config
+        )
     if "concurrency_workers" not in st.session_state:
         st.session_state["concurrency_workers"] = 4
     concurrency_workers = st.slider(
@@ -4562,7 +4581,8 @@ if uploaded_file and start_button:
                     enable_relation_grounding=enable_relation_grounding,
                     enable_abstract_entities=enable_abstract_entities,
                     enable_concept_synthesis=effective_concept_synthesis,
-                    enable_state_splitting=enable_state_splitting
+                    enable_state_splitting=enable_state_splitting,
+                    enable_post_reflection=enable_post_reflection
                 )
                 if hasattr(pipeline, "last_figure_transcriptions") and pipeline.last_figure_transcriptions:
                     cur_trans = st.session_state.setdefault("figure_transcriptions", {})

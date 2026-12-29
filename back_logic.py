@@ -865,7 +865,7 @@ class BioGraphPipeline:
 
         return ents, valid_relations
 
-    def run(self, pdf_path, start_page=0, end_page=None, is_summary_only=False,use_reflection=True,source_name="未知文献",entity_lang="关闭 (保持原文语言)",output_lang="zh",progress_callback=None,concurrency=4,vision_strategy="off",vision_keyword="",vision_model=None,enable_relation_grounding=True,enable_abstract_entities=False,enable_concept_synthesis=False,enable_state_splitting=False):
+    def run(self, pdf_path, start_page=0, end_page=None, is_summary_only=False,use_reflection=True,source_name="未知文献",entity_lang="关闭 (保持原文语言)",output_lang="zh",progress_callback=None,concurrency=4,vision_strategy="off",vision_keyword="",vision_model=None,enable_relation_grounding=True,enable_abstract_entities=False,enable_concept_synthesis=False,enable_state_splitting=False,enable_post_reflection=False):
         """执行单篇 PDF 文献的全流程解析，返回抽取并规范化后的全局实体与关系列表。"""
         print("🚀 [Pipeline] 启动全自动化生物知识图谱构建系统...")
 
@@ -1134,14 +1134,78 @@ class BioGraphPipeline:
 
         self._prune_conflicting_aliases(self.global_entities)
 
+        # Step 2.5a：可选同篇异名分身轻量去重（并发切块互补，零全文 Token）
+        intra_dedup_map = {}
+        if enable_post_reflection and len(self.global_entities) >= 2:
+            raw_map = self.agent.deduplicate_entities_intra_doc(
+                self.global_entities, enable_state_splitting=enable_state_splitting
+            )
+            if raw_map:
+                # 链式归一化映射 A->B->C => A->C（带防环保护）
+                for k in list(raw_map.keys()):
+                    cur = raw_map[k]
+                    visited = {k}
+                    while cur in raw_map and cur not in visited:
+                        visited.add(cur)
+                        cur = raw_map[cur]
+                    if cur != k:
+                        intra_dedup_map[k] = cur
+
+                # 合并实体并保留各自不冲突别名与来源
+                ent_by_name = {
+                    str(e.get("standard_name", "")).strip(): e
+                    for e in self.global_entities if isinstance(e, dict)
+                }
+                removed_names = set()
+                for old_name, keep_name in intra_dedup_map.items():
+                    old_ent = ent_by_name.get(old_name)
+                    keep_ent = ent_by_name.get(keep_name)
+                    if not old_ent or not keep_ent or old_name == keep_name:
+                        continue
+                    k_aliases = keep_ent.setdefault("aliases", [])
+                    if old_name not in k_aliases:
+                        k_aliases.append(old_name)
+                    for a in old_ent.get("aliases", []):
+                        if a and a != keep_name and a not in k_aliases:
+                            k_aliases.append(a)
+                    old_ds = str(old_ent.get("doc_source", "")).strip()
+                    keep_ds = str(keep_ent.get("doc_source", "")).strip()
+                    if old_ds and old_ds not in keep_ds:
+                        keep_ent["doc_source"] = f"{keep_ds} | {old_ds}" if keep_ds else old_ds
+                    removed_names.add(old_name)
+
+                if removed_names:
+                    self.global_entities = [
+                        e for e in self.global_entities
+                        if str(e.get("standard_name", "")).strip() not in removed_names
+                    ]
+                    self._prune_conflicting_aliases(self.global_entities)
+                    print(f"    ✅ [Step 2.5a] 已合并 {len(removed_names)} 个同篇重复分身实体。")
+
         for idx in range(total_chunks):
             _, rels = raw_chunk_results[idx]
+            if intra_dedup_map and rels:
+                for rel in rels:
+                    if isinstance(rel, dict):
+                        s_v = str(rel.get("source", "")).strip()
+                        t_v = str(rel.get("target", "")).strip()
+                        if s_v in intra_dedup_map:
+                            rel["source"] = intra_dedup_map[s_v]
+                        if t_v in intra_dedup_map:
+                            rel["target"] = intra_dedup_map[t_v]
             self._merge_relations(rels)
 
         if enable_state_splitting:
             self.global_entities, self.global_relations = ensure_state_hierarchy_relations(
                 self.global_entities, self.global_relations
             )
+
+        # Step 2.5b：可选关系证据核验反思（仅对照自带 evidence 原句）
+        if enable_post_reflection and self.global_relations:
+            self.global_relations = self.agent.verify_relations_with_reflection(
+                self.global_relations, valid_entities=self.global_entities
+            )
+            self.global_relations = consolidate_homogeneous_relations(self.global_relations)
 
         print(f"\n📊 [Pipeline] 分析完毕！全局共捕获 {len(self.global_entities)} 个标准实体，{len(self.global_relations)} 条调控关系。")
 
