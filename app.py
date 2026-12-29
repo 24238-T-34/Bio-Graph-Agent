@@ -250,6 +250,7 @@ CLOUD_MODEL_OPTIONS = [
     ("qwen/qwen3.8-27b", "model_qwen_3_8_27b"),
     ("deepseek/deepseek-v4.1-flash", "model_deepseek_4_1_flash"),
     ("google/gemini-helium", "model_gemini_helium"),
+    ("google/gemini-3.8-flash", "model_gemini_3_8_flash"),
     ("google/gemini-3.5-flash-lite", "model_gemini_3_5_flash_lite"),
     ("google/gemini-2.5-flash-lite", "model_gemini_2_5_flash_lite"),
     ("z-ai/glm-5.3-flash", "model_glm_5_3_f"),
@@ -299,8 +300,10 @@ def normalize_model_id(val: str) -> str:
         return "google/gemini-3.5-flash-lite"
     if "gemini-2.5" in val_l or "gemini 2.5" in val_l:
         return "google/gemini-2.5-flash-lite"
-    if "helium" in val_l or "gemini-3.8" in val_l or "gemini 3.8" in val_l:
+    if "helium" in val_l:
         return "google/gemini-helium"
+    if "gemini-3.8" in val_l or "gemini 3.8" in val_l:
+        return "google/gemini-3.8-flash"
     if "deepseek" in val_l:
         return "deepseek/deepseek-v4.1-flash"
     if "glm" in val_l:
@@ -422,6 +425,7 @@ def resolve_vision_model_id(main_model_id, vision_choice, vision_suffix):
     """
     preset_map = {
         "gemini_helium": "google/gemini-helium",
+        "gemini_3_8_flash": "google/gemini-3.8-flash",
         "gemini_3_5_flash_lite": "google/gemini-3.5-flash-lite",
         "gemini_2_5_flash_lite": "google/gemini-2.5-flash-lite",
         "hy4_1_flash": "tencent/hy4.1-flash",
@@ -431,7 +435,6 @@ def resolve_vision_model_id(main_model_id, vision_choice, vision_suffix):
     }
 
     legacy_vision_map = {
-        "gemini_3_8_flash": "gemini_helium",
         "qwen_2_5_vl_72b": "qwen3_8_27b",
     }
     vision_choice = legacy_vision_map.get(vision_choice, vision_choice)
@@ -1290,6 +1293,7 @@ UI_TEXT = {
     "model_deepseek_4_1_flash": {"zh": "DeepSeek 4.1 Flash (深度求索极速版)", "en": "DeepSeek 4.1 Flash"},
     "model_glm_5_3_f": {"zh": "GLM 5.3 flash(智谱大模型)", "en": "GLM 5.3 flash(Zhipu AI)"},
     "model_gemini_helium": {"zh": "Gemini Helium (谷歌旗舰多模态版)", "en": "Gemini Helium"},
+    "model_gemini_3_8_flash": {"zh": "Gemini 3.8 Flash (谷歌主力均衡版)", "en": "Gemini 3.8 Flash (Balanced)"},
     "model_gemini_3_5_flash_lite": {"zh": "Gemini 3.5 Flash-Lite (谷歌性价比)", "en": "Gemini 3.5 Flash-Lite "},
     # 3. 数据库选项
     "db_pubmed": {"zh": "PubMed (生物医学权威)", "en": "PubMed (Biomedical Auth)"},
@@ -1348,6 +1352,7 @@ UI_TEXT = {
     "sidebar_vision_model_suffix_placeholder": {"zh": "如 :free 或完整模型名", "en": "e.g. :free or model ID"},
     "vision_model_auto": {"zh": "🔄 自由跟随主模型 (智能自适应)", "en": "🔄 Auto-follow Main Model"},
     "vision_model_gemini_helium": {"zh": "Gemini Helium (高智商旗舰)", "en": "Gemini Helium (Flagship)"},
+    "vision_model_gemini_3_8_flash": {"zh": "Gemini 3.8 Flash (均衡多模态)", "en": "Gemini 3.8 Flash (Balanced Multimodal)"},
     "vision_model_gemini_3_5_flash_lite": {"zh": "Gemini 3.5 Flash-Lite (性价比多模态)", "en": "Gemini 3.5 Flash-Lite (Balanced)"},
     "vision_model_gemini_2_5_flash_lite": {"zh": "Gemini 2.5 Flash-Lite (极速推荐)", "en": "Gemini 2.5 Flash-Lite (Recommended)"},
     "vision_model_hy4_1_flash": {"zh": "Hunyuan 4.1 Flash (极致低价多模态)", "en": "Hunyuan 4.1 Flash (Ultra Low Cost)"},
@@ -2016,6 +2021,7 @@ with st.sidebar:
                 vision_model_options = {
                     "auto": t("vision_model_auto"),
                     "gemini_helium": t("vision_model_gemini_helium"),
+                    "gemini_3_8_flash": t("vision_model_gemini_3_8_flash"),
                     "gemini_3_5_flash_lite": t("vision_model_gemini_3_5_flash_lite"),
                     "gemini_2_5_flash_lite": t("vision_model_gemini_2_5_flash_lite"),
                     "hy4_1_flash": t("vision_model_hy4_1_flash"),
@@ -2026,10 +2032,7 @@ with st.sidebar:
                 }
                 vision_choice_keys = list(vision_model_options.keys())
                 cur_v_choice = st.session_state.get("vision_model_choice", "auto")
-                if cur_v_choice == "gemini_3_8_flash":
-                    cur_v_choice = "gemini_helium"
-                    st.session_state["vision_model_choice"] = "gemini_helium"
-                elif cur_v_choice == "qwen_2_5_vl_72b":
+                if cur_v_choice == "qwen_2_5_vl_72b":
                     cur_v_choice = "qwen3_8_27b"
                     st.session_state["vision_model_choice"] = "qwen3_8_27b"
                 elif cur_v_choice not in vision_choice_keys:
