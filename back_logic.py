@@ -560,10 +560,10 @@ def ensure_state_hierarchy_relations(entities: list, relations: list):
 class BioGraphPipeline:
     """文献解析与知识图谱增量构建调度管道，串联视觉转译、实体反思抽取、关系抽提与规范合并。"""
 
-    def __init__(self, api_key, model="tencent/hy3-preview",base_url = "https://openrouter.ai/api/v1"):
+    def __init__(self, api_key, model="tencent/hy3-preview", base_url="https://openrouter.ai/api/v1", reasoning_effort=None):
         self.processor = PDFProcessor()
         # 把前端传进来的 model 继续传给大模型智能体
-        self.agent = BioBrainAgent(api_key=api_key, model=model,base_url=base_url)
+        self.agent = BioBrainAgent(api_key=api_key, model=model, base_url=base_url, reasoning_effort=reasoning_effort)
         self.visualizer = GraphVisualizer()
 
         # 全局图谱存储（增量更新的基础）

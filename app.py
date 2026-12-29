@@ -345,6 +345,7 @@ def load_config():
         "vision_model_choice": "auto",
         "vision_model_suffix": "",
         "custom_vision_model_id": "",
+        "reasoning_effort": "auto",
         "active_project_id": ""
     }
 
@@ -383,6 +384,12 @@ def load_config():
     if "language" not in st.session_state:
         st.session_state.language = st.session_state.ui_language
 
+    try:
+        from LLM_SYS import BioBrainAgent
+        BioBrainAgent.default_reasoning_effort = st.session_state.get("reasoning_effort", "auto")
+    except Exception:
+        pass
+
     st.session_state.config_loaded = True
 
 
@@ -393,6 +400,7 @@ def save_config():
         "search_database", "is_summary_only", "use_reflection", "append_mode", "enable_relation_grounding",
         "concurrency_workers", "ENABLE_EDITOR", "ENABLE_AI_CLEANER", "enable_abstract_entities", "enable_concept_synthesis", "enable_state_splitting", "enable_post_reflection", "ui_language",
         "vision_strategy", "vision_match_keyword", "vision_model_choice", "vision_model_suffix", "custom_vision_model_id",
+        "reasoning_effort",
         "active_project_id"
     ]
     disk_config = {}
@@ -2066,6 +2074,34 @@ with st.sidebar:
                     on_change=save_config
                 )
 
+                # 4. OpenRouter 思考等级控制 (Reasoning Effort)
+                if "reasoning_effort" not in st.session_state:
+                    st.session_state["reasoning_effort"] = "auto"
+                effort_options = {
+                    "auto": t("reasoning_effort_auto"),
+                    "none": t("reasoning_effort_none"),
+                    "minimal": t("reasoning_effort_minimal"),
+                    "low": t("reasoning_effort_low"),
+                    "medium": t("reasoning_effort_medium"),
+                    "high": t("reasoning_effort_high"),
+                }
+                effort_keys = list(effort_options.keys())
+                if st.session_state.get("reasoning_effort") not in effort_keys:
+                    st.session_state["reasoning_effort"] = "auto"
+                selected_reasoning_effort = st.selectbox(
+                    t("sidebar_reasoning_effort"),
+                    effort_keys,
+                    format_func=lambda k: effort_options.get(k, k),
+                    key="reasoning_effort",
+                    help=t("sidebar_reasoning_effort_help"),
+                    on_change=save_config
+                )
+                try:
+                    from LLM_SYS import BioBrainAgent
+                    BioBrainAgent.default_reasoning_effort = selected_reasoning_effort
+                except Exception:
+                    pass
+
                 # 智能合成最终使用的模型 ID
                 model_suffix = st.session_state.get("model_suffix", "")
                 if model_suffix and model_suffix.strip():
@@ -2090,6 +2126,7 @@ with st.sidebar:
                 st.markdown("---")
                 st.caption(f"🚀 {t('sidebar_model_active_preview')} `{selected_model_id}`")
                 st.caption(f"👁️ {t('sidebar_vision_model_active_preview')} `{resolved_vision_model_id}`")
+                st.caption(f"🧠 {t('sidebar_reasoning_effort_preview')} `{effort_options.get(selected_reasoning_effort, selected_reasoning_effort)}`")
 
         st.markdown("---")
         st.markdown(t("sidebar_db_title"))
@@ -2168,6 +2205,24 @@ UI_TEXT.setdefault("toggle_post_reflection_help", {
     "zh": "默认关闭。开启后，在单篇切块并发汇总完成后执行两次轻量反思（不重读全文）：① 合并同篇异名分身实体；② 逐条对照自带 evidence 原句核验关系极性、无方向回退与否定剔除。",
     "en": "Off by default. After concurrent chunk merging, runs two lightweight passes without re-reading full text: (1) deduplicate intra-document synonymous entity splits; (2) verify each relation polarity and validity against its evidence quote."
 })
+UI_TEXT.setdefault("sidebar_reasoning_effort", {
+    "zh": "🧠 思考等级 (OpenRouter)",
+    "en": "🧠 Reasoning Effort (OpenRouter)"
+})
+UI_TEXT.setdefault("sidebar_reasoning_effort_help", {
+    "zh": "仅对 OpenRouter 接口生效。选 auto 时不传参数，遵循模型默认（如 Gemini Helium 默认 high、Gemini 3.8 Flash 默认 medium）；若响应过慢或并发超时，可调至 medium / low / minimal。",
+    "en": "Applies only to OpenRouter. 'auto' omits the parameter to use each model's default (e.g. Gemini Helium defaults to high, Gemini 3.8 Flash to medium). Lower to medium/low/minimal for faster throughput."
+})
+UI_TEXT.setdefault("sidebar_reasoning_effort_preview", {
+    "zh": "当前思考等级：",
+    "en": "Active reasoning effort:"
+})
+UI_TEXT.setdefault("reasoning_effort_auto", {"zh": "跟随模型默认 (auto)", "en": "Model Default (auto)"})
+UI_TEXT.setdefault("reasoning_effort_none", {"zh": "关闭思考 (none)", "en": "Off (none)"})
+UI_TEXT.setdefault("reasoning_effort_minimal", {"zh": "极简 (minimal)", "en": "Minimal (minimal)"})
+UI_TEXT.setdefault("reasoning_effort_low", {"zh": "低 (low)", "en": "Low (low)"})
+UI_TEXT.setdefault("reasoning_effort_medium", {"zh": "中 (medium)", "en": "Medium (medium)"})
+UI_TEXT.setdefault("reasoning_effort_high", {"zh": "高 (high)", "en": "High (high)"})
 
 
 
@@ -4554,7 +4609,12 @@ if uploaded_file and start_button:
         # 将 try 置于最外层并保持各阶段 spinner 扁平独立，避免嵌套 spinner 导致 UI 重叠遮挡
         try:
             # 实例化 Pipeline 并传入当前选择的模型参数
-            pipeline = BioGraphPipeline(api_key=api_key, model=selected_model_id,base_url=base_url)
+            pipeline = BioGraphPipeline(
+                api_key=api_key,
+                model=selected_model_id,
+                base_url=base_url,
+                reasoning_effort=st.session_state.get("reasoning_effort", "auto")
+            )
 
             # 阶段一：PDF 解析与实体关系抽取
             with st.spinner(t("msg_parsing_pages").format(start=start_page, end=end_page)):

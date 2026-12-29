@@ -9,9 +9,13 @@ from openai import OpenAI
 class BioBrainAgent:
     """生物医学知识图谱多任务大模型智能体，负责抽取、对齐、洗树、桥接、视觉转译与假说裁决。"""
 
-    def __init__(self, api_key, base_url="https://openrouter.ai/api/v1", model="tencent/hy3-preview"):
+    default_reasoning_effort = "auto"
+
+    def __init__(self, api_key, base_url="https://openrouter.ai/api/v1", model="tencent/hy3-preview", reasoning_effort=None):
         self.client = OpenAI(base_url=base_url, api_key=api_key)
+        self.base_url = base_url
         self.model = model
+        self.reasoning_effort = reasoning_effort
         print(f"🔧 [System] 已加载底层模型: {self.model}")
 
     def _clean_json_string(self, raw_str):
@@ -39,10 +43,16 @@ class BioBrainAgent:
 
     def _ask_llm(self, system_prompt, user_content, model_override=None, max_retries=3, base_delay=2.0):
         target_model = model_override or self.model
+        eff = str(self.reasoning_effort or self.default_reasoning_effort or "auto").strip().lower()
+        valid_efforts = {"none", "minimal", "low", "medium", "high", "xhigh"}
+        extra_kwargs = {}
+        if eff in valid_efforts and "openrouter.ai" in str(self.base_url or "").lower():
+            extra_kwargs["extra_body"] = {"reasoning": {"effort": eff}}
+
         last_exception = None
         for attempt in range(max_retries):
             try:
-                # 发起真正的 API 请求
+                # 发起真正的 API 请求（放宽至 120s 避免高思考等级模型并发超时）
                 response = self.client.chat.completions.create(
                     model=target_model,
                     messages=[
@@ -50,7 +60,8 @@ class BioBrainAgent:
                         {"role": "user", "content": user_content}
                     ],
                     temperature=0.1,
-                    timeout=60.0  # 60秒超时控制
+                    timeout=120.0,
+                    **extra_kwargs
                 )
                 # 只有成功拿到 response，才会执行这一行
                 return response.choices[0].message.content
