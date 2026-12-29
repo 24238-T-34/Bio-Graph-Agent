@@ -53,7 +53,7 @@ def show_help_dialog():
     Click the ⚙️ **More Settings** popover in the left sidebar for basic configuration:
     * 🌐 **Language:** Toggle between English and Chinese seamlessly at any time.
     * 🌐 **LLM Engine:** Select your API provider (OpenRouter, Tencent Hunyuan, SiliconFlow, custom Base URL, or local **Ollama** offline mode for privacy) and enter your API Key.
-    * 🤖 **Model Selection & Dedicated Vision Model:** Choose the main reasoning model. Expand "Advanced Models" to mount dedicated multimodal vision models (e.g. Gemini Helium, Gemini 3.5/2.5 Flash-Lite, Hunyuan 4.1 Flash, DeepSeek 4.1 Flash, GLM 5.3 Flash, Qwen 3.8 27B, or custom model IDs) with optional suffix overrides (e.g. `:free`).
+    * 🤖 **Model Selection & Dedicated Vision Model:** Choose the main reasoning model. Expand "Advanced Models" to mount dedicated multimodal vision models (e.g. Gemini Helium, Gemini 3.8 Flash, Gemini 3.5/2.5 Flash-Lite, Hunyuan 4.1 Flash, DeepSeek 4.1 Flash, GLM 5.3 Flash, Qwen 3.8 27B, or custom model IDs), suffix overrides (e.g. `:free`), and OpenRouter **Reasoning Effort** (`auto` / `none` / `minimal` / `low` / `medium` / `high`).
     * 📚 **Smart Retrieval Source:** Choose PubMed (biomedical authority) or Semantic Scholar (multidisciplinary AI search).
     * 🎛️ **Interface Feature Toggles:** Enable or disable 📝 **Manual Editor** and 🤖 **AI Graph Analysis** as needed.
 
@@ -72,6 +72,8 @@ def show_help_dialog():
         * 🔗 **Append Mode (Continuous Growth):** When enabled, new literature fuses continuously into the existing graph. Disabling clears canvas to start fresh.
         * 🧬 **Abstract Phenotype & Behavioral Endpoints:** Enable to capture cellular fates (apoptosis, autophagy) and systemic/behavioral endpoints (cognitive decline, locomotor deficits, etc.).
         * 🏷️ **Concept Synthesis & Alias Backfill:** Summarizes verbose, scattered outcome descriptions into canonical concept entities, backfills original sentences into the `aliases` list, and marks inferred tags `(总结)` / `(inferred)`.
+        * 🧬 **Distinguish Molecular States & Localization:** Off by default. Splits molecules into new independent `Parent [state]` nodes only when distinct modifications or subcellular localizations cause divergent effects (never renaming the parent node), and auto-links `parent → state` containment edges.
+        * 🪞 **Stage 2.5 Intra-Doc Reflection (Dedup + Relation Audit):** Off by default. After parallel chunk merging, runs two lightweight passes without re-reading full text: deduplicating intra-document synonymous splits and auditing each relation's polarity, directionality, and validity against its own `evidence` quote.
         * 🛡️ **Relation Node Literature Grounding:** Automatically regex-verifies unregistered relation endpoints against the original paper text to recover genuine entities and drop hallucinated links.
         * ⚡ **Concurrency Workers:** Adjust concurrent threads (1-8) to accelerate chunk analysis and multimodal transcription.
         * 🌐 **Entity Language:** Standardize node names into pure English, pure Chinese, or keep original phrasing.
@@ -139,7 +141,7 @@ def show_help_dialog():
     点击左侧边栏的 ⚙️ **更多设置** 弹窗进行环境配置：
     * 🌐 **界面语言 (Language)：** 支持中英文随时一键双向无缝切换。
     * 🌐 **大模型引擎：** 选择 API 提供商（OpenRouter、腾讯混元、硅基流动、自定义 Base URL 等）并填入 Key；支持离线隐私模式（选择 **Ollama** 即可在断网环境下处理极密医学数据，免密运行）。
-    * 🤖 **模型选择与专职视觉模型：** 选择主模型；展开“高级模型设置”可独立挂载专职多模态模型（如 Gemini Helium、Gemini 3.5/2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 或自定义模型 ID），并支持后缀覆盖（如 `:free`）。
+    * 🤖 **模型选择与专职视觉模型：** 选择主模型；展开“高级模型设置”可独立挂载专职多模态模型（如 Gemini Helium、Gemini 3.8 Flash、Gemini 3.5/2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 或自定义模型 ID）、后缀覆盖（如 `:free`）及 OpenRouter **思考等级**（`auto` / `none` / `minimal` / `low` / `medium` / `high`）。
     * 📚 **智能检索源：** 选择 PubMed (医学绝对权威) 或 Semantic Scholar (全科 AI 智能极速检索，自带智能降级防封机制)。
     * 🎛️ **界面功能开关：** 根据需要开启 📝 **手动编辑面板** 与 🤖 **AI 智能图谱分析**。
 
@@ -158,6 +160,8 @@ def show_help_dialog():
         * 🔗 **追加模式 (核心灵魂)：** 开启后，新解析文献与现有图谱无缝融合生长！关闭此项将清空画布从零开始。
         * 🧬 **提取表型与行为调控终点：** 突破单纯分子限制，提取细胞命运（凋亡、自噬）及宏观系统/行为学表型终点（认知障碍、运动协调等）。
         * 🏷️ **离散结局规范总结与别名回填：** 将长句离散调控结局归纳为规范概念实体，原文回填实体别名（`aliases`），并附带推断标记 `(总结)` / `(inferred)`。
+        * 🧬 **区分分子状态与亚细胞定位：** 默认关闭。仅当同一分子因修饰位点、聚集态、突变或亚细胞区室变化产生不同/相反效应时，才拆分为独立新节点 `母实体 [状态]`（绝不改写原母节点名），并自动补齐母子 `包含` 层级边。
+        * 🪞 **2.5 层同篇质检反思（去重+关系核验）：** 默认关闭。开启后在切块并发汇总完成且不重读全文的前提下，依次执行同篇异名分身轻量去重与逐条 `evidence` 关系方向/极性核验（证据偏短降级 `"相关"`，仅明确无效/否定时剔除）。
         * 🛡️ **关系节点文献正则补漏 (Literature Grounding)：** 若关系端点未在实体字典登记，自动正则比对原文，真实存在则补全，模型幻觉则坚决剔除。
         * ⚡ **并发线程数 (1~8 线程)：** 设置多线程并发池，成倍压缩文献切块抽取与机制图并发转译耗时。
         * 🌐 **实体命名规范：** 统一将节点翻译规范为纯中文、纯英文或保持文献原文。
