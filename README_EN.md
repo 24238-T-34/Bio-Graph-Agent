@@ -55,7 +55,7 @@ This system strictly follows biomedical regulatory network standards for visual 
 * 🌐 **Multi-Model Ecosystem**: Supports cloud APIs (Tencent Cloud, OpenRouter, SiliconFlow, custom Base URLs) and native **Ollama** offline execution for handling confidential biomedical data key-free without internet access.
 * 🌍 **Full-Stack Native Bilingual Support (i18n)**: Seamless one-click English/Chinese switching in the sidebar configuration popover, covering UI labels, node tooltips, Stage 1/2/3 state machines, edge polarities, and literature referee verdicts with robust reverse-lookup guards against KeyError.
 * 📚 **Authoritative Retrieval Sources**: Built-in dual search engines for PubMed (authoritative biomedical literature) and Semantic Scholar (all-discipline AI-driven high-speed retrieval with automatic rate-limit fallback).
-* 👁️ **Dedicated Multimodal Vision Models**: Mount dedicated vision models (Gemini 2.5 Flash-Lite, Gemini 3.8 Flash, Qwen 2.5 VL 72B, or custom model IDs) with custom model suffix support (e.g. `:free`) or auto-follow the main model (`auto`).
+* 👁️ **Dedicated Multimodal Vision Models**: Mount dedicated vision models (Gemini Helium, Gemini 3.5/2.5 Flash-Lite, Hunyuan 4.1 Flash, DeepSeek 4.1 Flash, GLM 5.3 Flash, Qwen 3.8 27B, or custom model IDs) with custom model suffix support (e.g. `:free`) or auto-follow the main model (`auto`).
 * 🛠️ **Module Safeguards**: Toggle the "Expert Data Management Center" and "AI Research Copilot" modules on or off.
 * 📚 **Literature History**: Top-level sidebar lists all PDFs currently bound to the active project.
 
@@ -122,7 +122,7 @@ Provides surgical precision over the graph:
 In high-impact journals (Nature, Science, Cell), the densest regulatory conclusions are concentrated in Graphical Abstracts and molecular pathway diagrams:
 * **Spatial Clustering Composite Algorithm (`_cluster_page_figures`)**: Automatically detects multi-layered and sliced raster layers in PDFs, merging overlapping fragments via disjoint-set clustering and rendering crisp 150-DPI composite images.
 * **Balanced Vector Diagram Detection**: Accommodates single-page pathway posters (`drawings >= 10`) and multi-page papers (requiring figure keywords and `drawings >= 25`), avoiding false positives on plain text pages while reliably preserving real vector pathways.
-* **Multi-Threaded Parallel Vision Transcription**: Concurrently transcribes candidate figures using dedicated multimodal models (Gemini 2.5/3.8 Flash, Qwen 2.5 VL 72B), injecting transcribed mechanism texts into the downstream extraction stream.
+* **Multi-Threaded Parallel Vision Transcription**: Concurrently transcribes candidate figures using dedicated multimodal models (Gemini Helium / 3.5 / 2.5 Flash-Lite, Hunyuan 4.1 Flash, DeepSeek 4.1 Flash, GLM 5.3 Flash, Qwen 3.8 27B, etc.), injecting transcribed mechanism texts into the downstream extraction stream.
 
 ### ⚡ VIII. Chunk-Centric High-Purity Closed-Loop Pipeline & Multi-Threaded Concurrency
 * **Chunk-Centric Localized Pipeline**: Solves the severe hallucination problem caused by global dictionary contamination. Each chunk extracts local entities and derives relations strictly grounded in local context.
@@ -364,7 +364,7 @@ Open the Streamlit interface in your browser, enter your API Key in the sidebar 
 
 * [x] **Secondary Correlation Filter & Pruning**: LLM-driven topology diagnostics, intent-based pruning, and orphan elimination. (✅ **v1.0 Completed & Merged**)
 * [x] **Multi-Threaded Concurrency & Parallel Pipeline**: Chunk-centric parallel extraction and concurrent pathway figure transcriptions, boosting throughput by 5-10x. (✅ **v2.0 Completed & Merged**)
-* [x] **Multimodal Pathway Figure Extraction**: Spatial clustering for composite figures, balanced vector diagram detection, and parallel vision transcription with Gemini/Qwen-VL. (✅ **v2.0 Completed & Merged**)
+* [x] **Multimodal Pathway Figure Extraction**: Spatial clustering for composite figures, balanced vector diagram detection, and parallel vision transcription with Gemini/Qwen 3.8. (✅ **v2.0 Completed & Merged**)
 * [x] **Project Isolation & Local Literature Self-Healing**: Physical project isolation, project-level SHA-256 registry, automatic online PMID renaming, and physical self-healing. (✅ **v2.0 Completed & Merged**)
 * [x] **Symmetric Relation Folding & Containment Deadlock Resolution**: Bidirectional correlation consolidation and hierarchical loop resolution. (✅ **v2.0 Completed & Merged**)
 * [x] **Graph Analysis Workbench & Multi-Attribute Topological Coloring**: Second-stage scientific workbench with 0-token pre-filtering, micro-context reasoning, targeted in-paper grounding, manual override consoles, and categorical visual coloring based on biological attributes. (✅ **v2.0 Completed & Merged**)

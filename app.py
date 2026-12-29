@@ -52,7 +52,7 @@ def show_help_dialog():
     Click the ⚙️ **More Settings** popover in the left sidebar for basic configuration:
     * 🌐 **Language:** Toggle between English and Chinese seamlessly at any time.
     * 🌐 **LLM Engine:** Select your API provider (OpenRouter, Tencent Hunyuan, SiliconFlow, custom Base URL, or local **Ollama** offline mode for privacy) and enter your API Key.
-    * 🤖 **Model Selection & Dedicated Vision Model:** Choose the main reasoning model. Expand "Advanced Models" to mount dedicated multimodal vision models (e.g. Gemini 2.5 Flash-Lite, Gemini 3.8 Flash, Qwen 2.5 VL 72B, or custom model IDs) with optional suffix overrides (e.g. `:free`).
+    * 🤖 **Model Selection & Dedicated Vision Model:** Choose the main reasoning model. Expand "Advanced Models" to mount dedicated multimodal vision models (e.g. Gemini Helium, Gemini 3.5/2.5 Flash-Lite, Hunyuan 4.1 Flash, DeepSeek 4.1 Flash, GLM 5.3 Flash, Qwen 3.8 27B, or custom model IDs) with optional suffix overrides (e.g. `:free`).
     * 📚 **Smart Retrieval Source:** Choose PubMed (biomedical authority) or Semantic Scholar (multidisciplinary AI search).
     * 🎛️ **Interface Feature Toggles:** Enable or disable 📝 **Manual Editor** and 🤖 **AI Graph Analysis** as needed.
 
@@ -138,7 +138,7 @@ def show_help_dialog():
     点击左侧边栏的 ⚙️ **更多设置** 弹窗进行环境配置：
     * 🌐 **界面语言 (Language)：** 支持中英文随时一键双向无缝切换。
     * 🌐 **大模型引擎：** 选择 API 提供商（OpenRouter、腾讯混元、硅基流动、自定义 Base URL 等）并填入 Key；支持离线隐私模式（选择 **Ollama** 即可在断网环境下处理极密医学数据，免密运行）。
-    * 🤖 **模型选择与专职视觉模型：** 选择主模型；展开“高级模型设置”可独立挂载专职多模态模型（如 Gemini 2.5 Flash-Lite、Gemini 3.8 Flash、千问 VL 72B、自定义模型 ID），并支持后缀覆盖（如 `:free`）。
+    * 🤖 **模型选择与专职视觉模型：** 选择主模型；展开“高级模型设置”可独立挂载专职多模态模型（如 Gemini Helium、Gemini 3.5/2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 或自定义模型 ID），并支持后缀覆盖（如 `:free`）。
     * 📚 **智能检索源：** 选择 PubMed (医学绝对权威) 或 Semantic Scholar (全科 AI 智能极速检索，自带智能降级防封机制)。
     * 🎛️ **界面功能开关：** 根据需要开启 📝 **手动编辑面板** 与 🤖 **AI 智能图谱分析**。
 
@@ -246,14 +246,13 @@ API_PROVIDERS_CONF = {
 }
 
 CLOUD_MODEL_OPTIONS = [
-    ("qwen/qwen-2.5-72b-instruct", "model_qwen_2_5_72b"),
-    ("qwen/qwen-3.8-27b", "model_qwen_3_8_27b"),
+    ("qwen/qwen3.8-27b", "model_qwen_3_8_27b"),
     ("deepseek/deepseek-v4.1-flash", "model_deepseek_4_1_flash"),
-    ("google/gemini-3.8-flash", "model_gemini_3_8_flash"),
+    ("google/gemini-helium", "model_gemini_helium"),
     ("google/gemini-3.5-flash-lite", "model_gemini_3_5_flash_lite"),
     ("google/gemini-2.5-flash-lite", "model_gemini_2_5_flash_lite"),
     ("z-ai/glm-5.3-flash", "model_glm_5_3_f"),
-    ("tencent/hy4-preview", "model_hy4_preview"),
+    ("tencent/hy4.1-flash", "model_hy4_1_flash"),
     ("tencent/hy3-preview", "model_hy3_preview"),
     ("tencent/hy3", "model_hy3"),
 ]
@@ -283,7 +282,7 @@ def normalize_api_provider(prov: str) -> str:
 def normalize_model_id(val: str) -> str:
     """将历史或本地化模型展示名转换为语言中立 model ID"""
     if not val:
-        return "qwen/qwen-2.5-72b-instruct"
+        return "google/gemini-3.5-flash-lite"
     if val in MODEL_ID_TO_TRANSLATION_KEY:
         return val
     # 动态匹配 UI_TEXT 中存在的翻译（若 UI_TEXT 已加载）
@@ -299,23 +298,21 @@ def normalize_model_id(val: str) -> str:
         return "google/gemini-3.5-flash-lite"
     if "gemini-2.5" in val_l or "gemini 2.5" in val_l:
         return "google/gemini-2.5-flash-lite"
-    if "gemini-3.8" in val_l or "gemini 3.8" in val_l:
-        return "google/gemini-3.8-flash"
+    if "helium" in val_l or "gemini-3.8" in val_l or "gemini 3.8" in val_l:
+        return "google/gemini-helium"
     if "deepseek" in val_l:
         return "deepseek/deepseek-v4.1-flash"
     if "glm" in val_l:
         return "z-ai/glm-5.3-flash"
-    if "hy4" in val_l or "hunyuan 4" in val_l:
-        return "tencent/hy4-preview"
+    if "hy4.1" in val_l or "hy 4.1" in val_l or "hunyuan 4.1" in val_l or "hy4" in val_l or "hunyuan 4" in val_l:
+        return "tencent/hy4.1-flash"
     if "hy3-preview" in val_l or "hunyuan 3 preview" in val_l:
         return "tencent/hy3-preview"
     if "hy3" in val_l or "hunyuan 3" in val_l:
         return "tencent/hy3"
-    if "3.8" in val_l and "qwen" in val_l:
-        return "qwen/qwen-3.8-27b"
     if "qwen" in val_l:
-        return "qwen/qwen-2.5-72b-instruct"
-    return "qwen/qwen-2.5-72b-instruct"
+        return "qwen/qwen3.8-27b"
+    return "google/gemini-3.5-flash-lite"
 
 
 def load_config():
@@ -417,23 +414,33 @@ def resolve_vision_model_id(main_model_id, vision_choice, vision_suffix):
     """
     智能解析专职视觉模型 ID：
     - 若指定预设或自定义模型，则直接使用；
-    - 若选择自由跟随，极简匹配已有模型（gemini, glm, deepseek）则跟随主模型，否则安全分流到 gemini-2.5-flash-lite；
+    - 若选择自由跟随，匹配支持多模态视觉输入的主模型（gemini, deepseek, glm, hy4.1, qwen3.8）则跟随主模型，否则安全分流到 gemini-2.5-flash-lite；
     - 拼接视觉后缀（若有）。
     """
     preset_map = {
+        "gemini_helium": "google/gemini-helium",
+        "gemini_3_5_flash_lite": "google/gemini-3.5-flash-lite",
         "gemini_2_5_flash_lite": "google/gemini-2.5-flash-lite",
-        "gemini_3_8_flash": "google/gemini-3.8-flash",
-        "qwen_2_5_vl_72b": "qwen/qwen-2.5-vl-72b-instruct"
+        "hy4_1_flash": "tencent/hy4.1-flash",
+        "deepseek_v4_1_flash": "deepseek/deepseek-v4.1-flash",
+        "glm_5_3_flash": "z-ai/glm-5.3-flash",
+        "qwen3_8_27b": "qwen/qwen3.8-27b",
     }
+
+    legacy_vision_map = {
+        "gemini_3_8_flash": "gemini_helium",
+        "qwen_2_5_vl_72b": "qwen3_8_27b",
+    }
+    vision_choice = legacy_vision_map.get(vision_choice, vision_choice)
 
     if vision_choice in preset_map:
         base_id = preset_map[vision_choice]
     elif vision_choice != "auto" and vision_choice:
         base_id = vision_choice
     else:
-        # 自由跟随主模型模式：极简匹配已知多模态模型
+        # 自由跟随主模型模式：匹配已知支持多模态视觉输入的模型
         mid = (main_model_id or "").lower()
-        if any(k in mid for k in ["gemini",  "deepseek"]):
+        if any(k in mid for k in ["gemini", "deepseek", "glm", "hy4.1", "qwen3.8"]):
             base_id = main_model_id
         else:
             base_id = "google/gemini-2.5-flash-lite"
@@ -1273,15 +1280,13 @@ UI_TEXT = {
     "api_custom": {"zh": "自定义 (Custom)", "en": "Custom URL"},
     # 2. 模型选项
     "model_gemini_2_5_flash_lite": {"zh": "Gemini 2.5 Flash-Lite (谷歌极致低价版)", "en": "Gemini 2.5 Flash-Lite (Ultra Low Cost)"},
-    "model_qwen_2_5_72b": {"zh": "Qwen 2.5 72B (千问学术双语旗舰版)", "en": "Qwen 2.5 72B (Bilingual Flagship)"},
-    "model_qwen_3_8_27b": {"zh": "Qwen 3.8 27B (千问学术双语旗舰版)", "en": "Qwen 3.8 27B (Bilingual Flagship)"},
-    "model_hy4_preview": {"zh": "Hunyuan 4 Preview (混元4预览版)", "en": "Hunyuan 4 Preview (Cost-effective)"},
+    "model_qwen_3_8_27b": {"zh": "Qwen 3.8 27B (千问视觉语言多模态版)", "en": "Qwen 3.8 27B (Vision-Language)"},
+    "model_hy4_1_flash": {"zh": "Hunyuan 4.1 Flash (混元4.1极速低价版)", "en": "Hunyuan 4.1 Flash (Ultra Low Cost)"},
     "model_hy3_preview": {"zh": "Hunyuan 3 Preview (预览版 - 高性价比)", "en": "Hunyuan 3 Preview (Cost-effective)"},
     "model_hy3": {"zh": "Hunyuan 3 (正式版 - 最强推理)", "en": "Hunyuan 3 (Official - Max Reasoning)"},
     "model_deepseek_4_1_flash": {"zh": "DeepSeek 4.1 Flash (深度求索极速版)", "en": "DeepSeek 4.1 Flash"},
-    "model_glm_5_3": {"zh": "GLM 5.3 (智谱大模型)", "en": "GLM 5.3 (Zhipu AI)"},
     "model_glm_5_3_f": {"zh": "GLM 5.3 flash(智谱大模型)", "en": "GLM 5.3 flash(Zhipu AI)"},
-    "model_gemini_3_8_flash": {"zh": "Gemini 3.8 Flash (谷歌高性价比极速版)", "en": "Gemini 3.8 Flash"},
+    "model_gemini_helium": {"zh": "Gemini Helium (谷歌旗舰多模态版)", "en": "Gemini Helium"},
     "model_gemini_3_5_flash_lite": {"zh": "Gemini 3.5 Flash-Lite (谷歌性价比)", "en": "Gemini 3.5 Flash-Lite "},
     # 3. 数据库选项
     "db_pubmed": {"zh": "PubMed (生物医学权威)", "en": "PubMed (Biomedical Auth)"},
@@ -1339,9 +1344,13 @@ UI_TEXT = {
     "sidebar_vision_model_suffix": {"zh": "🏷️ 视觉模型后缀 (可选)", "en": "🏷️ Vision Model Suffix (Optional)"},
     "sidebar_vision_model_suffix_placeholder": {"zh": "如 :free 或完整模型名", "en": "e.g. :free or model ID"},
     "vision_model_auto": {"zh": "🔄 自由跟随主模型 (智能自适应)", "en": "🔄 Auto-follow Main Model"},
+    "vision_model_gemini_helium": {"zh": "Gemini Helium (高智商旗舰)", "en": "Gemini Helium (Flagship)"},
+    "vision_model_gemini_3_5_flash_lite": {"zh": "Gemini 3.5 Flash-Lite (性价比多模态)", "en": "Gemini 3.5 Flash-Lite (Balanced)"},
     "vision_model_gemini_2_5_flash_lite": {"zh": "Gemini 2.5 Flash-Lite (极速推荐)", "en": "Gemini 2.5 Flash-Lite (Recommended)"},
-    "vision_model_gemini_3_8_flash": {"zh": "Gemini 3.8 Flash (高智商旗舰)", "en": "Gemini 3.8 Flash (Flagship)"},
-    "vision_model_qwen_2_5_vl_72b": {"zh": "Qwen 2.5 VL 72B (千问视觉旗舰)", "en": "Qwen 2.5 VL 72B (Vision Flagship)"},
+    "vision_model_hy4_1_flash": {"zh": "Hunyuan 4.1 Flash (极致低价多模态)", "en": "Hunyuan 4.1 Flash (Ultra Low Cost)"},
+    "vision_model_deepseek_v4_1_flash": {"zh": "DeepSeek V4.1 Flash (原生多模态)", "en": "DeepSeek V4.1 Flash (Multimodal)"},
+    "vision_model_glm_5_3_flash": {"zh": "GLM 5.3 Flash (智谱原生多模态)", "en": "GLM 5.3 Flash (Multimodal)"},
+    "vision_model_qwen3_8_27b": {"zh": "Qwen 3.8 27B (千问视觉语言版)", "en": "Qwen 3.8 27B (Vision-Language)"},
     "vision_model_custom": {"zh": "自定义视觉模型...", "en": "Custom Vision Model..."},
     # 追加模式提示
     "append_info_ready": {"zh": "📦 记忆库就绪：当前已有 {count} 个节点。新知识将与之融合！", "en": "📦 Memory Bank Ready: Currently {count} nodes. New knowledge will be merged!"},
@@ -2003,14 +2012,24 @@ with st.sidebar:
                 # 1. 专职视觉模型选择
                 vision_model_options = {
                     "auto": t("vision_model_auto"),
+                    "gemini_helium": t("vision_model_gemini_helium"),
+                    "gemini_3_5_flash_lite": t("vision_model_gemini_3_5_flash_lite"),
                     "gemini_2_5_flash_lite": t("vision_model_gemini_2_5_flash_lite"),
-                    "gemini_3_8_flash": t("vision_model_gemini_3_8_flash"),
-                    "qwen_2_5_vl_72b": t("vision_model_qwen_2_5_vl_72b"),
+                    "hy4_1_flash": t("vision_model_hy4_1_flash"),
+                    "deepseek_v4_1_flash": t("vision_model_deepseek_v4_1_flash"),
+                    "glm_5_3_flash": t("vision_model_glm_5_3_flash"),
+                    "qwen3_8_27b": t("vision_model_qwen3_8_27b"),
                     "custom": t("vision_model_custom")
                 }
                 vision_choice_keys = list(vision_model_options.keys())
                 cur_v_choice = st.session_state.get("vision_model_choice", "auto")
-                if cur_v_choice not in vision_choice_keys:
+                if cur_v_choice == "gemini_3_8_flash":
+                    cur_v_choice = "gemini_helium"
+                    st.session_state["vision_model_choice"] = "gemini_helium"
+                elif cur_v_choice == "qwen_2_5_vl_72b":
+                    cur_v_choice = "qwen3_8_27b"
+                    st.session_state["vision_model_choice"] = "qwen3_8_27b"
+                elif cur_v_choice not in vision_choice_keys:
                     st.session_state["vision_model_choice"] = "auto"
 
                 selected_v_key = st.selectbox(
