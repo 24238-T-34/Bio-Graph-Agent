@@ -482,6 +482,78 @@ def merge_hierarchy_relation(relations: list, parent: str, child: str, reason: s
     return remaining
 
 
+def ensure_state_hierarchy_relations(entities: list, relations: list):
+    """
+    为带 `[state]` 尾缀的分子状态/定位节点补齐 `母实体 ─[包含]▶ 母实体 [state]` 层级边。
+    - 不改动已有母节点名称，也不合并状态节点到母节点；
+    - 仅在母节点已存在，或同一母节点下存在 ≥2 个不同状态节点时（自动补建母节点）建立层级边。
+    """
+    if not entities:
+        return entities, relations
+
+    name_by_lower = {}
+    for ent in entities:
+        if not isinstance(ent, dict):
+            continue
+        nm = str(ent.get("standard_name", "")).strip()
+        if nm:
+            name_by_lower[nm.lower()] = nm
+
+    states_by_base = collections.defaultdict(list)
+    base_display = {}
+    for ent in entities:
+        if not isinstance(ent, dict):
+            continue
+        nm = str(ent.get("standard_name", "")).strip()
+        base, state_lbl = BioBrainAgent.parse_entity_state_suffix(nm)
+        if state_lbl and base:
+            b_low = base.lower()
+            states_by_base[b_low].append((nm, ent))
+            base_display.setdefault(b_low, base)
+
+    updated_relations = list(relations or [])
+    for b_low, state_items in states_by_base.items():
+        parent_exists = b_low in name_by_lower
+        if not parent_exists and len(state_items) < 2:
+            continue
+
+        if parent_exists:
+            parent_name = name_by_lower[b_low]
+        else:
+            parent_name = base_display[b_low]
+            merged_sources = []
+            for _, s_ent in state_items:
+                ds = str(s_ent.get("doc_source", "")).strip()
+                if ds:
+                    for part in ds.split("|"):
+                        p = part.strip()
+                        if p and p not in merged_sources:
+                            merged_sources.append(p)
+            entities.append({
+                "standard_name": parent_name,
+                "aliases": [],
+                "doc_source": " | ".join(merged_sources) if merged_sources else "AI 分析"
+            })
+            name_by_lower[b_low] = parent_name
+
+        for state_name, _ in state_items:
+            if state_name == parent_name:
+                continue
+            already_linked = any(
+                r.get("source") == parent_name and r.get("target") == state_name and r.get("relation") == "包含"
+                for r in updated_relations if isinstance(r, dict)
+            )
+            if not already_linked:
+                updated_relations = merge_hierarchy_relation(
+                    updated_relations,
+                    parent=parent_name,
+                    child=state_name,
+                    reason="分子状态/定位层级归属"
+                )
+
+    return entities, updated_relations
+
+
 # =====================================================================
 # 2. 系统总调度管道（增量式累加记忆库与抽取流水线）
 # =====================================================================
@@ -499,26 +571,145 @@ class BioGraphPipeline:
         self.global_relations = []  # 存储格式：[{"source": "...", "target": "...", "relation": "...", "evidence": "..."}]
         self.last_figure_transcriptions = {}
 
+    @staticmethod
+    def _canonical_entity_key(name: str) -> str:
+        """生成用于实体去重的归一化键（忽略大小写、方括号、空格、连字符与下划线），消除 MTOR/mTOR 与 tau Metless/tau [Metless] 孪生节点。"""
+        if not name or not isinstance(name, str):
+            return ""
+        return re.sub(r'[\[\]\s\-_]+', '', name.strip().lower())
+
+    @staticmethod
+    def _build_std_map(entities):
+        """
+        构建 '名称/归一化键/别名 -> 标准名' 映射表：
+        1) 第一遍登记所有实体的 standard_name（精确小写与 canonical key），确保任何别名都无法覆盖或劫持独立实体；
+        2) 第二遍登记不冲突的 aliases，且禁止母实体通过别名吸收带 [state] 尾缀的状态词。
+        """
+        std_map = {}
+        if not entities:
+            return std_map
+
+        # 第一遍：独立 standard_name 具有最高优先级
+        for e in entities:
+            if not isinstance(e, dict):
+                continue
+            s_name = str(e.get("standard_name", "")).strip()
+            if s_name:
+                std_map[s_name.lower()] = s_name
+                c_key = BioGraphPipeline._canonical_entity_key(s_name)
+                if c_key and c_key not in std_map:
+                    std_map[c_key] = s_name
+
+        # 第二遍：仅写入不与任何 standard_name 冲突的别名
+        for e in entities:
+            if not isinstance(e, dict):
+                continue
+            s_name = str(e.get("standard_name", "")).strip()
+            if not s_name:
+                continue
+            _, s_state = BioBrainAgent.parse_entity_state_suffix(s_name)
+            for a in e.get("aliases", []):
+                if not a:
+                    continue
+                a_clean = str(a).strip()
+                a_low = a_clean.lower()
+                if not a_low or a_low in std_map:
+                    continue
+                # 若当前实体是不带尾缀的母实体，绝不允许其别名映射吃掉带 [state] 尾缀的状态表达
+                _, a_state = BioBrainAgent.parse_entity_state_suffix(a_clean)
+                if not s_state and a_state:
+                    continue
+                std_map[a_low] = s_name
+                a_ckey = BioGraphPipeline._canonical_entity_key(a_clean)
+                if a_ckey and a_ckey not in std_map:
+                    std_map[a_ckey] = s_name
+
+        return std_map
+
+    @staticmethod
+    def _prune_conflicting_aliases(entities):
+        """
+        清理跨切块汇总产生的冲突别名（保留每个节点自己不冲突的同义别名）：
+        - 若某别名已经是其他独立实体的 standard_name，从当前实体 aliases 中移除；
+        - 若当前实体是不带 [state] 尾缀的母实体，移除混入其 aliases 的带 [state] 尾缀词。
+        """
+        if not entities:
+            return
+        std_names_lower = {
+            str(e.get("standard_name", "")).strip().lower()
+            for e in entities
+            if isinstance(e, dict) and str(e.get("standard_name", "")).strip()
+        }
+        for e in entities:
+            if not isinstance(e, dict):
+                continue
+            s_name = str(e.get("standard_name", "")).strip()
+            s_low = s_name.lower()
+            _, s_state = BioBrainAgent.parse_entity_state_suffix(s_name)
+            raw_aliases = e.get("aliases", [])
+            if not isinstance(raw_aliases, list):
+                continue
+            cleaned = []
+            seen = set()
+            for a in raw_aliases:
+                if not isinstance(a, str):
+                    continue
+                a_clean = a.strip()
+                a_low = a_clean.lower()
+                if not a_low or a_low == s_low or a_low in seen:
+                    continue
+                # 已作为独立实体存在 -> 不允许留在其他实体 aliases 中
+                if a_low in std_names_lower:
+                    continue
+                # 母实体不允许吞并带 [state] 尾缀的别名
+                _, a_state = BioBrainAgent.parse_entity_state_suffix(a_clean)
+                if not s_state and a_state:
+                    continue
+                seen.add(a_low)
+                cleaned.append(a_clean)
+            e["aliases"] = cleaned
+
     def _merge_entities(self, new_entities):
-        """将新抽取的实体，合并到全局实体库中（去重并合并别名）"""
+        """将新抽取的实体，合并到全局实体库中（按 canonical key 合并孪生节点，优先保留带 [state] 格式规范名）"""
         if not new_entities:
             return
         for new_ent in new_entities:
             if not isinstance(new_ent, dict):
                 continue
-            name = new_ent.get("standard_name")
+            name = str(new_ent.get("standard_name", "")).strip()
             if not name:
                 continue
             aliases = new_ent.get("aliases", [])
             if not isinstance(aliases, list):
                 aliases = [aliases] if aliases else []
 
-            # 检查全局库里是否已存在该标准实体的记录
-            match = next((e for e in self.global_entities if e.get("standard_name") == name), None)
+            new_ckey = self._canonical_entity_key(name)
+            # 先精确匹配，再按 canonical key 匹配（消除 MTOR/mTOR、tau Metless/tau [Metless]）
+            match = next((e for e in self.global_entities if str(e.get("standard_name", "")).strip() == name), None)
+            if not match and new_ckey:
+                match = next(
+                    (e for e in self.global_entities if self._canonical_entity_key(e.get("standard_name", "")) == new_ckey),
+                    None
+                )
             if match:
-                # 存在则合并别名并去重
+                existing_name = str(match.get("standard_name", "")).strip()
+                _, existing_state = BioBrainAgent.parse_entity_state_suffix(existing_name)
+                _, new_state = BioBrainAgent.parse_entity_state_suffix(name)
                 existing_aliases = match.get("aliases", [])
-                match["aliases"] = list(set(existing_aliases + aliases))
+                if not isinstance(existing_aliases, list):
+                    existing_aliases = [existing_aliases] if existing_aliases else []
+                merged_aliases = list(dict.fromkeys(existing_aliases + aliases))
+                # 若新名称带规范 [state] 尾缀而旧名称不带，升级标准名并保留旧名进 aliases
+                if new_state and not existing_state:
+                    if existing_name and existing_name not in merged_aliases:
+                        merged_aliases.append(existing_name)
+                    match["standard_name"] = name
+                    active_name = name
+                else:
+                    if name != existing_name and name not in merged_aliases:
+                        merged_aliases.append(name)
+                    active_name = existing_name
+                match["aliases"] = [a for a in merged_aliases if str(a).strip().lower() != active_name.lower()]
             else:
                 # 不存在则新增
                 self.global_entities.append(new_ent)
@@ -528,15 +719,8 @@ class BioGraphPipeline:
         if not new_relations:
             return
 
-        # 收集全局已登记的所有合法实体名（含别名）映射
-        std_map = {}
-        for e in self.global_entities:
-            s_name = str(e.get("standard_name", "")).strip()
-            if s_name:
-                std_map[s_name.lower()] = s_name
-                for a in e.get("aliases", []):
-                    if a:
-                        std_map[str(a).strip().lower()] = s_name
+        # 收集全局已登记的所有合法实体名映射（standard_name 严格优先于 aliases）
+        std_map = self._build_std_map(self.global_entities)
 
         valid_new = []
         for new_rel in new_relations:
@@ -550,8 +734,8 @@ class BioGraphPipeline:
 
             s_clean = str(s).strip()
             t_clean = str(t).strip()
-            s_std = std_map.get(s_clean.lower())
-            t_std = std_map.get(t_clean.lower())
+            s_std = std_map.get(s_clean.lower()) or std_map.get(self._canonical_entity_key(s_clean))
+            t_std = std_map.get(t_clean.lower()) or std_map.get(self._canonical_entity_key(t_clean))
 
             # 校验两端节点是否已在实体库中登记，未登记者予以拦截
             if not s_std or not t_std:
@@ -600,6 +784,11 @@ class BioGraphPipeline:
             if clean_name in text:
                 return True
 
+        # 3. 兼容 '母实体 [状态]' 尾缀格式：剥离尾缀后用基础母名再校验一次，避免误杀合法状态节点
+        base_name, state_lbl = BioBrainAgent.parse_entity_state_suffix(clean_name)
+        if state_lbl and base_name and base_name != clean_name:
+            return BioGraphPipeline._is_entity_grounded_in_text(base_name, text)
+
         return False
 
     def _ground_and_recover_chunk_hallucinations(self, chunk_text: str, ents: list, rels: list, c_source: str, enabled: bool = True):
@@ -615,15 +804,7 @@ class BioGraphPipeline:
         if not rels:
             return ents, []
 
-        std_map = {}
-        for e in ents:
-            if isinstance(e, dict):
-                s_name = str(e.get("standard_name", "")).strip()
-                if s_name:
-                    std_map[s_name.lower()] = s_name
-                    for a in e.get("aliases", []):
-                        if a:
-                            std_map[str(a).strip().lower()] = s_name
+        std_map = self._build_std_map(ents)
 
         recovered_entities_count = 0
         valid_relations = []
@@ -641,9 +822,12 @@ class BioGraphPipeline:
 
             for role, node_name in endpoints_to_check:
                 node_lower = node_name.lower()
+                node_ckey = self._canonical_entity_key(node_name)
                 if node_lower in std_map:
                     # 已登记实体，标准化
                     rel[role] = std_map[node_lower]
+                elif node_ckey and node_ckey in std_map:
+                    rel[role] = std_map[node_ckey]
                 else:
                     # 未登记端点：判断是否开启正则补漏
                     if enabled:
@@ -681,7 +865,7 @@ class BioGraphPipeline:
 
         return ents, valid_relations
 
-    def run(self, pdf_path, start_page=0, end_page=None, is_summary_only=False,use_reflection=True,source_name="未知文献",entity_lang="关闭 (保持原文语言)",output_lang="zh",progress_callback=None,concurrency=4,vision_strategy="off",vision_keyword="",vision_model=None,enable_relation_grounding=True,enable_abstract_entities=False,enable_concept_synthesis=False):
+    def run(self, pdf_path, start_page=0, end_page=None, is_summary_only=False,use_reflection=True,source_name="未知文献",entity_lang="关闭 (保持原文语言)",output_lang="zh",progress_callback=None,concurrency=4,vision_strategy="off",vision_keyword="",vision_model=None,enable_relation_grounding=True,enable_abstract_entities=False,enable_concept_synthesis=False,enable_state_splitting=False):
         """执行单篇 PDF 文献的全流程解析，返回抽取并规范化后的全局实体与关系列表。"""
         print("🚀 [Pipeline] 启动全自动化生物知识图谱构建系统...")
 
@@ -741,7 +925,8 @@ class BioGraphPipeline:
                             image_ext=fig.get("ext", "png"),
                             caption=fig_caption,
                             vision_model=vision_model,
-                            output_lang=output_lang
+                            output_lang=output_lang,
+                            enable_state_splitting=enable_state_splitting
                         )
                         return f_idx, fig_label, fig_page, fig_caption, text_trans
                     except Exception as e:
@@ -862,7 +1047,8 @@ class BioGraphPipeline:
                     use_reflection=use_reflection,
                     entity_lang=entity_lang,
                     enable_abstract_entities=enable_abstract_entities,
-                    enable_concept_synthesis=enable_concept_synthesis
+                    enable_concept_synthesis=enable_concept_synthesis,
+                    enable_state_splitting=enable_state_splitting
                 )
                 if not isinstance(ents, list):
                     ents = []
@@ -874,7 +1060,9 @@ class BioGraphPipeline:
                 # 2. 紧扣当前切块本地实体的闭环关系抽取 (绝无跨切块全局无关大字典污染！)
                 rels = []
                 if ents:
-                    rels = self.agent.extract_relations(chunk_text, ents)
+                    rels = self.agent.extract_relations(
+                        chunk_text, ents, enable_state_splitting=enable_state_splitting
+                    )
                     if not isinstance(rels, list):
                         rels = []
 
@@ -939,11 +1127,21 @@ class BioGraphPipeline:
                     )
                     report_progress(progress, 1.0, msg)
 
-        # 汇总阶段：主线程统一安全归并至全局实体库与关系库
+        # 汇总阶段：先合并全部切块实体并清理冲突别名，再统一归并关系（避免先回切块的别名吞噬后回切块的独立实体）
         for idx in range(total_chunks):
-            ents, rels = raw_chunk_results[idx]
+            ents, _ = raw_chunk_results[idx]
             self._merge_entities(ents)
+
+        self._prune_conflicting_aliases(self.global_entities)
+
+        for idx in range(total_chunks):
+            _, rels = raw_chunk_results[idx]
             self._merge_relations(rels)
+
+        if enable_state_splitting:
+            self.global_entities, self.global_relations = ensure_state_hierarchy_relations(
+                self.global_entities, self.global_relations
+            )
 
         print(f"\n📊 [Pipeline] 分析完毕！全局共捕获 {len(self.global_entities)} 个标准实体，{len(self.global_relations)} 条调控关系。")
 

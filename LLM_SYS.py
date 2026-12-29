@@ -132,8 +132,59 @@ class BioBrainAgent:
         return ""
 
     @staticmethod
+    def _are_clearly_distinct_states(state_a: str, state_b: str) -> bool:
+        """判定两个非空状态标签是否明确冲突（不同修饰位点数字或互斥区室/形态），以便允许同状态异形表述合并。"""
+        a = str(state_a).strip().lower()
+        b = str(state_b).strip().lower()
+        if not a or not b or a == b:
+            return False
+
+        # 1) 修饰/突变位点数字集合不同（如 ser473 vs thr308, k83 vs k106, v337m vs r406w）
+        nums_a = set(re.findall(r'\d+', a))
+        nums_b = set(re.findall(r'\d+', b))
+        if nums_a and nums_b and nums_a != nums_b:
+            return True
+
+        # 2) 常见互斥亚细胞区室 / 聚集态 / 突变与末端形态词组
+        mutex_groups = [
+            ({"nuclear", "nucleus", "核内", "细胞核"}, {"cytoplasmic", "cytoplasm", "cytosolic", "cytosol", "胞质", "细胞质"}),
+            ({"soma", "cell body", "胞体"}, {"neurite", "neuritic", "axon", "axonal", "dendrite", "dendritic", "神经突", "轴突", "树突"}),
+            ({"extracellular", "secreted", "胞外", "分泌"}, {"intracellular", "胞内"}),
+            ({"membrane", "plasma membrane", "质膜", "膜"}, {"cytoplasmic", "cytoplasm", "cytosolic", "nuclear", "胞质", "核内"}),
+            ({"wt", "wild-type", "wildtype", "野生型"}, {"mutant", "mut", "突变型"}),
+            ({"monomer", "monomeric", "单体"}, {"oligomer", "oligomeric", "寡聚体", "fibril", "fibrils", "原纤维", "aggregate", "aggregates"}),
+            ({"n-term", "n-terminal", "n端"}, {"c-term", "c-terminal", "c端"}),
+            ({"phospho", "phosphorylated", "p-", "磷酸化"}, {"acetyl", "acetylated", "ac-", "乙酰化", "ubiquitin", "ubiquitinated", "泛素化", "methyl", "methylated", "甲基化"}),
+        ]
+        for g1, g2 in mutex_groups:
+            in_a1 = any(k in a for k in g1)
+            in_a2 = any(k in a for k in g2)
+            in_b1 = any(k in b for k in g1)
+            in_b2 = any(k in b for k in g2)
+            if (in_a1 and in_b2) or (in_a2 and in_b1):
+                return True
+
+        return False
+
+    @staticmethod
+    def parse_entity_state_suffix(name: str):
+        """解析实体标准名中的状态尾缀，格式为 '母实体 [状态]'（兼容末尾 '(总结)/(inferred)'），返回 (母实体名, 状态标签)。"""
+        if not name or not isinstance(name, str):
+            return "", ""
+        raw = name.strip()
+        # 先剥离末尾推测标记以便准确识别方括号状态尾缀
+        raw_no_inf = re.sub(r'\s*\((?:inferred|infferd|总结)\)$', '', raw, flags=re.IGNORECASE).strip()
+        m = re.match(r'^(.+?)\s*\[([^\[\]]+)\]$', raw_no_inf)
+        if m:
+            base = m.group(1).strip()
+            state = re.sub(r'\s+', ' ', m.group(2)).strip()
+            if base and state:
+                return base, state
+        return raw_no_inf, ""
+
+    @staticmethod
     def _sanitize_entity_dict(entity_list, entity_lang="关闭 (保持原文语言)"):
-        """清洗实体列表，剔除标点、etc./等 等学术噪音，规范推测标记格式"""
+        """清洗实体列表，剔除标点、etc./等 等学术噪音，规范推测标记与 [state] 状态尾缀格式"""
         if not isinstance(entity_list, list):
             return []
 
@@ -163,9 +214,19 @@ class BioBrainAgent:
                     inferred_tag = " (inferred)"
                 std = re.sub(r'\s*\((?:inferred|infferd|总结)\)$', '', std, flags=re.IGNORECASE).strip()
 
-            std = noise_pattern.sub('', std).strip().rstrip(';,，。')
-            if not std or standalone_noise.match(std):
-                continue
+            # 规范化 [state] 状态尾缀（例如 "AKT[ p-Ser473 ]" -> "AKT [p-Ser473]"；空括号直接移除）
+            std = re.sub(r'\s*\[\s*\]$', '', std).strip()
+            m_state = re.match(r'^(.+?)\s*\[([^\[\]]+)\]$', std)
+            if m_state:
+                base_part = noise_pattern.sub('', m_state.group(1).strip()).strip().rstrip(';,，。')
+                state_part = re.sub(r'\s+', ' ', m_state.group(2)).strip().strip('"`\'').rstrip(';,，。')
+                if not base_part or standalone_noise.match(base_part):
+                    continue
+                std = f"{base_part} [{state_part}]" if state_part else base_part
+            else:
+                std = noise_pattern.sub('', std).strip().rstrip(';,，。')
+                if not std or standalone_noise.match(std):
+                    continue
 
             if has_inferred:
                 std = std + inferred_tag
@@ -190,7 +251,7 @@ class BioBrainAgent:
             })
         return cleaned
 
-    def extract_entities_with_reflection(self, text, use_reflection, entity_lang="关闭 (保持原文语言)", enable_abstract_entities: bool = False, enable_concept_synthesis: bool = False):
+    def extract_entities_with_reflection(self, text, use_reflection, entity_lang="关闭 (保持原文语言)", enable_abstract_entities: bool = False, enable_concept_synthesis: bool = False, enable_state_splitting: bool = False):
         """智能体工作流：提取包含标准名和别名的实体字典"""
 
         language_instruction = ""
@@ -244,6 +305,33 @@ class BioBrainAgent:
                     f"   3. 别名无损溯源与外科级去噪：严格核验上位总结节点的 aliases 中是否忠实、完整地保留了所有被总结的具体离散表型，并确保剔除了 \", etc.\"、\"等\" 等一切非实体噪音！"
                 )
 
+        state_detect_prompt = ""
+        state_reflection_prompt = ""
+        state_json_examples = ""
+        if enable_state_splitting:
+            state_detect_prompt = (
+                "\n   【🧬 分子状态与定位拆分（克制：仅分化时拆，常规实体勿漏）】：\n"
+                "   - 默认提取母实体裸名；仅当原文明确显示同一分子因**修饰位点、聚集态(oligomer/fibril)、异构体/功能片段、突变体或亚细胞区室(nuclear/cytoplasmic/soma/neurite)**导致**相反方向、不同靶点或不同区室功能**时，才拆为独立新节点 `母实体 [简短状态]`。\n"
+                "   - 常规激活/抑制（如“激酶磷酸化激活 AKT”）、同方向强弱差异或泛修饰（如 `endogenous p53`）**不拆**；不要因为关注状态而漏抽其他普通分子与上游通路。\n"
+                "   - 铁律：母节点与 `母实体 [状态]` 各自独立，**绝不把母节点改名加尾缀，绝不把分化状态/尾缀词塞进母实体 `aliases`**（状态节点自己的 `aliases` 可放该同一状态的不同写法）。"
+            )
+            state_reflection_prompt = (
+                "\n   【🧬 状态尾缀核验】：保留有不同效应/区室支撑的 `母实体 [状态]` 节点；剥离无差异冗余尾缀回母名；若母节点 `aliases` 中混入了带 `[...]` 或明显差异化的状态/聚集态/片段/突变体，请剥离为独立 `母实体 [状态]` 节点。"
+            )
+            state_json_examples = """,
+          {
+            "standard_name": "AKT [p-Ser473]",
+            "aliases": ["p-AKT Ser473", "phospho-AKT(S473)"]
+          },
+          {
+            "standard_name": "tau [oligomer]",
+            "aliases": ["tau oligomers"]
+          },
+          {
+            "standard_name": "tau [soma]",
+            "aliases": ["cell body tau"]
+          }"""
+
         prompt_s1 = f"""你是一个严谨的生物学实体识别专家。请从给定的文献中提取出所有的核心生物实体（如基因、蛋白质、疾病、细胞、药物等）。
         
         【核心任务】：你需要为每个实体确定一个【标准名称 (standard_name)】，并把文中指代该实体的其他有效表达作为【别名 (aliases)】。
@@ -252,9 +340,9 @@ class BioBrainAgent:
         1. 确立【标准名称】：优先使用官方简写或公认名称（如 "p53", "MDM2"），长度尽量控制在 1-3 个单词内。
         2. 确立【别名】：只保留真正的生物学同义词、全称或简称（如 "TP53"）。
         3. 🚫 严禁保留无意义修饰变体：绝对不要把加了状态语、修饰语的词组当作别名提取！（例如：遇到 "endogenous p53", "p53 protein", "~53"，请直接忽略这些噪音，不要放入别名）。
-        4. 🚫 严禁提取“关系/事件”为实体（极度致命）：例如绝对不要把诸如 "p53-MDM2 interaction", "MDM2 overexpression", "binding to DNA" 提取为实体！这些属于【关系】或【事件】，它们应该在关系提取阶段作为连线出现，而不是独立的节点！实体必须是纯粹的生物学物质名词。{abstract_detect_prompt}
+        4. 🚫 严禁提取“关系/事件”为实体（极度致命）：例如绝对不要把诸如 "p53-MDM2 interaction", "MDM2 overexpression", "binding to DNA" 提取为实体！这些属于【关系】或【事件】，它们应该在关系提取阶段作为连线出现，而不是独立的节点！实体必须是纯粹的生物学物质名词。{abstract_detect_prompt}{state_detect_prompt}
         5.文章讨论中带有方向性名词的应当转为中性表现，如原文为”促进代谢“应当提取为”代谢活性“而不是代谢
-        6. 🚫 严禁生成重复的同源节点：例如不要让图谱里出现多个本质上都是 p53或p53系统 的节点。除了明确的突变型，所有普通 p53 必须归一化为唯一的 "p53"。
+        6. 🚫 严禁生成重复的同源节点：例如不要让图谱里出现多个本质上都是 p53或p53系统 的节点。除了明确的突变型{'及符合上述条件的状态/定位分化节点' if enable_state_splitting else ''}，所有普通 p53 必须归一化为唯一的 "p53"。
         7. ⚠如果遇到同一实体在细节或者功能存在相反或明显区别的子对象时，应当当作两个不同的实体，尤其是文章探讨了他们的区别及不同影响时，如突变与野生型：如果文中同时明确对比了 "mutant p53"（突变型）和 "wild-type p53"（野生型），请将它们提取为两个【独立的实体】，绝对不能混为一谈。
         {language_instruction}
         
@@ -267,7 +355,7 @@ class BioBrainAgent:
           {{
             "standard_name": "mutant p53",
             "aliases": ["mutp53"]
-          }}
+          }}{state_json_examples}
         ]"""
 
         # 日志埋点 1：记录实体初次提取阶段启动
@@ -286,8 +374,8 @@ class BioBrainAgent:
         你的任务是进行“外科手术级”的数据清洗：
         
         1. 查漏补缺：是否有关键的生物学实体被完全遗漏了？如果有，请补全。
-        2. 🧹 剔除假实体与事件节点（极度重要）：如果发现初次提取的字典里有诸如 "p53-MDM2 interaction", "MDM2 overexpression", "apoptosis activation" 等描述【关系、状态或事件】的词组被错误地当成了实体，请直接将它们【彻底删除】！实体必须是纯粹的物质名词。{abstract_reflection_prompt}
-        3. 实体去重合并：将不同叫法但指代同一概念的实体强制合并。绝对不能出现多个本质上都是 p53 的独立节点（除非是 mutant vs wild-type 这样在作用上不同的明确对比）。
+        2. 🧹 剔除假实体与事件节点（极度重要）：如果发现初次提取的字典里有诸如 "p53-MDM2 interaction", "MDM2 overexpression", "apoptosis activation" 等描述【关系、状态或事件】的词组被错误地当成了实体，请直接将它们【彻底删除】！实体必须是纯粹的物质名词。{abstract_reflection_prompt}{state_reflection_prompt}
+        3. 实体去重合并：将不同叫法但指代同一概念的实体强制合并。绝对不能出现多个本质上都是 p53 的独立节点（除非是 mutant vs wild-type{' 或符合上述条件的分化状态/定位节点' if enable_state_splitting else ''}这样在作用上不同的明确对比）。
         4. 📏 标准名精简压缩：如果标准名称过长，请必须将其缩短概括（优先使用官方简写，如 "p53"），并将原来的长名称移入 aliases 中！
         5. 别名瘦身去噪：初次提取的 aliases 中可能混入了大量垃圾信息（如 "p53 protein", "endogenous MDM2", "~53"）。请大刀阔斧地剔除这些带有无意义修饰词的噪音，每个实体只保留最核心的学术同义词！
         6. 拆分错误合并：发现功能截然相反的实体（如突变型和野生型）被合并时，必须将其拆分为独立实体。
@@ -314,12 +402,26 @@ class BioBrainAgent:
             parsed = json.loads(self._clean_json_string(raw_final))
             return self._sanitize_entity_dict(parsed, entity_lang=entity_lang)
 
-    def extract_relations(self, text, entities_list):
+    def extract_relations(self, text, entities_list, enable_state_splitting: bool = False):
         """根据实体字典，抽取文本中的实体关系"""
         if not entities_list:
             return []
 
-        prompt_s2 = """你是一个计算生物学专家。
+        has_state_in_dict = False
+        if enable_state_splitting:
+            for ent in entities_list:
+                if isinstance(ent, dict):
+                    _, st_lbl = self.parse_entity_state_suffix(ent.get("standard_name", ""))
+                    if st_lbl:
+                        has_state_in_dict = True
+                        break
+
+        state_rel_rule = (
+            "\n        6. 🧬【精确指向状态节点】：若实体字典中同时包含母实体（如 `tau`、`AKT`）和带 `[state]` 尾缀的独立状态节点（如 `tau [oligomer]`、`AKT [p-Ser473]`），请依据原文严格指向**对应的具体状态节点 `standard_name`**，不要偷懒全部连回母实体；仅当原文描述的是总蛋白/未区分状态时才连向母实体。"
+            if has_state_in_dict else ""
+        )
+
+        prompt_s2 = f"""你是一个计算生物学专家。
         用户将提供一段【原始文献】和一份【确定的实体字典（含标准名称和别名）】。
         请提取出这些实体之间的相互作用。
         
@@ -330,11 +432,19 @@ class BioBrainAgent:
            - 关系方向必须严格规定为：`source` 为上位/宏观/整体/分类父类，`target` 为下位/微观/组成部分/亚基/分类子类（即：父 (上位) ─[包含]▶ 子 (下位)）。
            - 🚨【严禁方向颠倒与循环从属】：严禁将微观分子或下位子类作为 source 反向包含上位父类；绝对禁止在两实体间同时提取双向互相包含。
         3. 你的输出中，"source" 和 "target" 必须严格使用字典中提供的【standard_name】！不要使用文中的原词或别名，从而保证图谱节点的统一。
-        4. 只输出合法 JSON 数组格式。格式如下：
+        4. 【⚠️ 反向实验干预与否定句极性规则（极其重要，切勿直觉反判！）】：
+           - 反向干预（敲降/敲除/缺失/沉默 `knockdown / KO / loss / depletion / silencing of A`）：看结果**反推 A 本身的真实功能**！
+             * 例1：`"knockdown of PSME2 increased fragment accumulation"` → 去掉 PSME2 导致碎片升高 → **PSME2 对碎片是 `"负作用"`**（绝不能因看到 `increased` 就填 `"正作用"`！）。
+             * 例2：`"loss of CUL5 elevated tau levels"` → 缺失 CUL5 导致 tau 升高 → **CUL5 对 tau 是 `"负作用"`**。
+             * 例3：`"depletion of A reduced B"` → 去掉 A 导致 B 降低 → **A 对 B 是 `"正作用"`**。
+           - 否定/无效实验（`"failed to ubiquitinate/bind/activate"`、`"had no effect"`、`"did not alter"`）：**不构成调控关系，严禁标为 `"负作用"`，直接跳过不提取！**
+             * 例4：`"CRL5-SOCS4 failed to ubiquitinate dGAE"` → 无作用 → **跳过不建边**。
+        5. 只输出合法 JSON 数组格式。格式如下：
         [
-          {"source": "大肠杆菌", "target": "尿路致病性大肠杆菌", "relation": "包含", "evidence": "UPEC is a pathogenic pathotype of Escherichia coli..."},
-          {"source": "标准实体A", "target": "标准实体B", "relation": "正作用/负作用/相关/包含", "evidence": "英文原文"}
-        ]"""
+          {{"source": "大肠杆菌", "target": "尿路致病性大肠杆菌", "relation": "包含", "evidence": "UPEC is a pathogenic pathotype of Escherichia coli..."}},
+          {{"source": "PSME2", "target": "25-kDa fragment", "relation": "负作用", "evidence": "knockdown of PSME2 increased fragment accumulation"}},
+          {{"source": "标准实体A", "target": "标准实体B", "relation": "正作用/负作用/相关/包含", "evidence": "英文原文"}}
+        ]{state_rel_rule}"""
 
         # 日志埋点 3：记录实体关系抽取阶段启动
         print("   └─ 🔗 [Step 2/2] 正在抽取实体间的调控关系网...")
@@ -398,8 +508,8 @@ class BioBrainAgent:
         )
         return response.choices[0].message.content.strip()
 
-    def align_global_entities(self, master_entities, new_entities):
-        """🌟 核心大招：跨文献实体对齐融合器 (包含别名增强增强识别)"""
+    def align_global_entities(self, master_entities, new_entities, master_relations=None, new_relations=None, enable_state_splitting: bool = False):
+        """🌟 核心大招：跨文献实体对齐融合器（支持别名增强与状态尾缀微上下文裁决）"""
         if not master_entities or not new_entities:
             return {}
 
@@ -408,6 +518,68 @@ class BioBrainAgent:
                        for e in master_entities]
         new_list = [{"name": e.get("standard_name"), "type": e.get("type", "未知"), "aliases": e.get("aliases", [])} for e
                     in new_entities]
+
+        master_name_set = {str(e.get("standard_name", "")).strip() for e in master_entities if e.get("standard_name")}
+        new_name_set = {str(e.get("standard_name", "")).strip() for e in new_entities if e.get("standard_name")}
+
+        # 仅在开启状态拆分且确实存在 [state] 尾缀节点时，按需提取局部邻接微上下文以零额外开销判别效应差异
+        state_context_block = ""
+        state_rule_block = ""
+        has_state_nodes = False
+        if enable_state_splitting:
+            state_bases = set()
+            for ent in list(master_entities) + list(new_entities):
+                nm = str(ent.get("standard_name", "")).strip()
+                base, st_lbl = self.parse_entity_state_suffix(nm)
+                if st_lbl:
+                    has_state_nodes = True
+                    state_bases.add(base.lower())
+
+            if has_state_nodes:
+                def _summarize_state_ctx(entities, relations):
+                    if not relations:
+                        return {}
+                    ctx = {}
+                    for ent in entities:
+                        nm = str(ent.get("standard_name", "")).strip()
+                        base, _ = self.parse_entity_state_suffix(nm)
+                        if base.lower() not in state_bases:
+                            continue
+                        snippets = []
+                        for r in relations:
+                            if not isinstance(r, dict):
+                                continue
+                            s = str(r.get("source", "")).strip()
+                            t = str(r.get("target", "")).strip()
+                            rel_t = str(r.get("relation", "")).strip()
+                            if s == nm or t == nm:
+                                ev = str(r.get("evidence", "")).strip().replace("\n", " ")
+                                ev_short = (ev[:90] + "...") if len(ev) > 90 else ev
+                                snippets.append(f"{s} -[{rel_t}]-> {t}" + (f" ({ev_short})" if ev_short and ev_short != "无" else ""))
+                            if len(snippets) >= 6:
+                                break
+                        if snippets:
+                            ctx[nm] = snippets
+                    return ctx
+
+                master_ctx = _summarize_state_ctx(master_entities, master_relations)
+                new_ctx = _summarize_state_ctx(new_entities, new_relations)
+                if master_ctx or new_ctx:
+                    state_context_block = (
+                        f"\n        【候选状态/定位节点的微上下文关系（仅用于判定效应是否分化）】:\n"
+                        f"        - 现有库微上下文: {json.dumps(master_ctx, ensure_ascii=False)}\n"
+                        f"        - 新文献微上下文: {json.dumps(new_ctx, ensure_ascii=False)}\n"
+                    )
+                state_rule_block = (
+                    "\n        6. 🧬【带 `[state]` 状态/定位尾缀节点的严格裁决规则】:\n"
+                    "           - 【允许同状态同义写法合并】：若两个节点指代**同一个母实体的同一个具体状态**（如 `AKT [phospho-Ser473]` 与 `AKT [p-Ser473]`、`β-catenin [in nucleus]` 与 `β-catenin [nuclear]`），应该合并并积累别名！\n"
+                    "           - 【同母不同状态严禁合并】：如 `AKT [p-Ser473]` 与 `AKT [p-Thr308]`、`β-catenin [nuclear]` 与 `β-catenin [cytoplasmic]`、`tau [soma]` 与 `tau [neurite]`，绝不可合并！\n"
+                    "           - 【默认指向母对象】：若新实体为无尾缀母名 `X`，而现有库同时有 `X` 与 `X [state]`，必须优先对齐到母节点 `X`，绝不擅自归入具体状态节点！\n"
+                    "           - 【母对象 vs 新状态微上下文裁决】：若新实体为 `X [state]` 而现有库为母节点 `X`：\n"
+                    "             * 若微上下文显示两者作用方向/下游靶点/亚细胞功能明显不同或相反，或现有库已存在其他 `X [other_state]` 节点 → **坚决不合并**，让 `X [state]` 作为全新独立节点保留！\n"
+                    "             * 若微上下文显示 `X [state]` 只是单篇文献顺带提到的常规同向修饰态，且与 `X` 功能方向一致、无差异化对比 → 可将新实体映射归并回现有母节点 `X`。\n"
+                    "           - 【单向保护铁律】：输出映射键必须是新实体名，值必须是现有库已有的标准名，绝不能把现有母节点改名加上 `[state]` 后缀！"
+                )
 
         prompt = f"""
         你是一个严谨的生物信息学图谱融合专家。
@@ -418,13 +590,13 @@ class BioBrainAgent:
 
         【新提取的实体】:
         {new_list}
-
+{state_context_block}
         判断标准与严格警告：
         1. 寻找同义基因/蛋白质（如 p53 与 TP53，TNF-alpha 与 TNFA）。
         2. 寻找全称与简称（如 Reactive oxygen species 与 ROS）。
         3. 寻找中英文对照（如 肿瘤坏死因子 与 TNF）。
         4. 💡 重点参考：请充分利用实体提供的 "aliases" (别名) 列表进行交叉比对。如果一个新实体的名称或别名，与现有实体的名称或别名存在交集或高度重合，它们极有可能是同一个概念。
-        5. ⚠️ 极其致命：如果两个实体只是“有关系”或者“属于同一类”，绝对不能合并！必须是【完全等价】的概念才能合并！不确定的坚决不合并！
+        5. ⚠️ 极其致命：如果两个实体只是“有关系”或者“属于同一类”，绝对不能合并！必须是【完全等价】的概念才能合并！不确定的坚决不合并！{state_rule_block}
 
         请输出一个合法的 JSON 字典，格式必须如下：
         {{
@@ -444,7 +616,51 @@ class BioBrainAgent:
                 return {}
 
             mapping = json.loads(clean_json)
-            return mapping
+            if not isinstance(mapping, dict):
+                return {}
+
+            # 后置确定性守卫：确保单向映射且严防状态尾缀误合并
+            existing_states_by_base = {}
+            if enable_state_splitting and has_state_nodes:
+                for m_name in master_name_set:
+                    m_base, m_state = self.parse_entity_state_suffix(m_name)
+                    if m_state:
+                        existing_states_by_base.setdefault(m_base.lower(), set()).add(m_state.lower())
+
+            safe_mapping = {}
+            for src_name, tgt_name in mapping.items():
+                if not isinstance(src_name, str) or not isinstance(tgt_name, str):
+                    continue
+                src_clean = src_name.strip()
+                tgt_clean = tgt_name.strip()
+                if not src_clean or not tgt_clean or src_clean == tgt_clean:
+                    continue
+                # 严格单向：只能将新实体映射至已有实体，杜绝反向改名或凭空造名
+                if src_clean not in new_name_set or tgt_clean not in master_name_set:
+                    continue
+
+                if enable_state_splitting and has_state_nodes:
+                    s_base, s_state = self.parse_entity_state_suffix(src_clean)
+                    t_base, t_state = self.parse_entity_state_suffix(tgt_clean)
+                    same_base = (s_base.lower() == t_base.lower())
+                    if same_base:
+                        # 1) 同母状态节点：仅拦截明确冲突的不同位点或互斥区室/形态（允许同状态不同写法如 phospho-Ser473 -> p-Ser473 合并）
+                        if s_state and t_state and s_state.lower() != t_state.lower():
+                            if self._are_clearly_distinct_states(s_state, t_state):
+                                print(f"    🛡️ [状态防误合] 阻止明显冲突的不同状态合并: '{src_clean}' ↛ '{tgt_clean}'")
+                                continue
+                        # 2) 新裸名禁止吞并进具体状态节点（默认应指向母对象）
+                        if not s_state and t_state:
+                            print(f"    🛡️ [状态防误合] 阻止裸名归入特定状态节点: '{src_clean}' ↛ '{tgt_clean}'")
+                            continue
+                        # 3) 若母节点已存在分化子状态，新状态节点必须保持独立而非压回母节点
+                        if s_state and not t_state and existing_states_by_base.get(t_base.lower()):
+                            print(f"    🛡️ [状态防误合] 母节点已存在分化状态，保留独立新节点: '{src_clean}' ↛ '{tgt_clean}'")
+                            continue
+
+                safe_mapping[src_clean] = tgt_clean
+
+            return safe_mapping
         except Exception as e:
             print(f"    ⚠️ [Entity Aligner] 实体对齐解析失败，跳过融合: {e}")
             return {}
@@ -816,7 +1032,7 @@ class BioBrainAgent:
         raw_response = self._ask_llm(system_prompt, user_content)
         return raw_response
 
-    def transcribe_figure_to_text(self, image_bytes, image_ext="png", caption="", vision_model=None, output_lang="zh"):
+    def transcribe_figure_to_text(self, image_bytes, image_ext="png", caption="", vision_model=None, output_lang="zh", enable_state_splitting: bool = False):
         """
         多模态视觉前置转译：专门将信号通路机制图 (Pathway Diagram) 或图文摘要转译为详尽严谨的学术机制文本描述块
         """
@@ -827,6 +1043,10 @@ class BioBrainAgent:
 
         is_en = "en" in output_lang.lower()
         lang_instruction = "Please output the description strictly in English." if is_en else "请使用严谨清晰的中文学术语言输出。"
+        state_vision_hint = (
+            "\n6. 【修饰位点与区室分化保留】：若图中明确标注了同一分子的特定修饰位点（如 p-Ser473、p-Thr308、乙酰化/泛素化等）或在不同亚细胞区室（如胞质 vs 细胞核/质膜/线粒体）承担不同调控角色，请务必完整保留其具体位点名称、空间区室及跨区室易位前后各自的作用。"
+            if enable_state_splitting else ""
+        )
 
         system_prompt = f"""你是一位顶尖的生物医学多模态与系统生物学分析专家。
 你的任务是对生物文献中的【信号通路图 / 机制假说图 / 图文摘要 (Pathway Diagram / Mechanism Figure)】进行【地毯式、零遗漏】的学术机制全面转录，输出详尽严谨的学术文本描述，供后续知识图谱抽取引擎构建高精度分子调控网络。
@@ -862,7 +1082,7 @@ class BioBrainAgent:
    - 重点提取图中的抑制性分子（如 I-Smads、Smurfs、磷酸酶等）对受体或上游激酶的负反馈阻断、受体内化与降解通路。
 
 5. 【实验干预与药物靶点（如有）】：
-   - 明确指出图中标注的所有小分子抑制剂、抗体药物、基因敲除/突变干预及其精确作用位点与效应。
+   - 明确指出图中标注的所有小分子抑制剂、抗体药物、基因敲除/突变干预及其精确作用位点与效应。{state_vision_hint}
 
 {lang_instruction}
 请按上述结构（分子实体全盘点、逐条具体调控作用、经典与非经典级联通路、负调控与细胞结局）输出详尽完整的机制解析正文，无需输出 JSON 代码块。"""
@@ -893,11 +1113,11 @@ class BioBrainAgent:
             print(f"⚠️ [Agent] 视觉模型机制图转译失败: {e}")
             return ""
 
-    def extract_graph_from_figure(self, image_bytes, image_ext="png", caption="", vision_model=None, entity_lang="关闭 (保持原文语言)", enable_abstract_entities: bool = False, enable_concept_synthesis: bool = False):
+    def extract_graph_from_figure(self, image_bytes, image_ext="png", caption="", vision_model=None, entity_lang="关闭 (保持原文语言)", enable_abstract_entities: bool = False, enable_concept_synthesis: bool = False, enable_state_splitting: bool = False):
         """
         多模态视觉智能体（备用兼容接口）
         """
-        text_desc = self.transcribe_figure_to_text(image_bytes, image_ext, caption, vision_model)
+        text_desc = self.transcribe_figure_to_text(image_bytes, image_ext, caption, vision_model, enable_state_splitting=enable_state_splitting)
         if not text_desc:
             return [], []
         ents = self.extract_entities_with_reflection(
@@ -905,7 +1125,8 @@ class BioBrainAgent:
             use_reflection=True,
             entity_lang=entity_lang,
             enable_abstract_entities=enable_abstract_entities,
-            enable_concept_synthesis=enable_concept_synthesis
+            enable_concept_synthesis=enable_concept_synthesis,
+            enable_state_splitting=enable_state_splitting
         )
         rels = self.extract_relations(text_desc, ents)
         return ents, rels

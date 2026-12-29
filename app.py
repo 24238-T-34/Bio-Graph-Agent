@@ -10,7 +10,8 @@ from back_logic import (
     BioGraphPipeline, GraphVisualizer,
     consolidate_homogeneous_relations, purify_mechanism_relations,
     merge_coarse_relation_into_target, is_mechanism_relation,
-    merge_hierarchy_relation, fold_symmetric_relations
+    merge_hierarchy_relation, fold_symmetric_relations,
+    ensure_state_hierarchy_relations
 )
 from IO_SYS import (
     extract_paper_title_and_pmid, sanitize_paper_filename,
@@ -333,6 +334,7 @@ def load_config():
         "concurrency_workers": 4,
         "ENABLE_EDITOR": True, "enable_abstract_entities": False,
         "ENABLE_AI_CLEANER": True, "enable_concept_synthesis": False,
+        "enable_state_splitting": False,
         "ui_language": "zh",
         "vision_strategy": "opt_off",
         "vision_match_keyword": "",
@@ -385,7 +387,7 @@ def save_config():
     config_keys = [
         "api_provider", "custom_base_url", "selected_model_id", "selected_model_name", "custom_model_id", "model_suffix",
         "search_database", "is_summary_only", "use_reflection", "append_mode", "enable_relation_grounding",
-        "concurrency_workers", "ENABLE_EDITOR", "ENABLE_AI_CLEANER", "enable_abstract_entities", "enable_concept_synthesis", "ui_language",
+        "concurrency_workers", "ENABLE_EDITOR", "ENABLE_AI_CLEANER", "enable_abstract_entities", "enable_concept_synthesis", "enable_state_splitting", "ui_language",
         "vision_strategy", "vision_match_keyword", "vision_model_choice", "vision_model_suffix", "custom_vision_model_id",
         "active_project_id"
     ]
@@ -2146,6 +2148,14 @@ UI_TEXT.setdefault("toggle_concept_synthesis_help", {
     "zh": "遇到指向明确但原文表述分散离散的调控结局时，允许 AI 归纳为通用中性学术名词，并在标准名末尾以 (总结)/(inferred) 标出以便溯源审查。",
     "en": "Allows AI to summarize diffuse regulatory outcomes into standard scientific terms tagged with (inferred) for auditability."
 })
+UI_TEXT.setdefault("toggle_state_splitting", {
+    "zh": "🧬 区分分子状态与亚细胞定位",
+    "en": "🧬 Distinguish Molecular States & Localization"
+})
+UI_TEXT.setdefault("toggle_state_splitting_help", {
+    "zh": "默认关闭以保持稳定抽取。开启后，仅当同一分子因修饰位点、突变或亚细胞定位改变而产生不同/相反效应时，才拆分为独立新节点（如 AKT [p-Ser473]），绝不改写原母节点名；无差异修饰默认回归母节点。",
+    "en": "Off by default for stability. When enabled, splits molecules into new nodes with [state] suffixes (e.g. AKT [p-Ser473]) only when distinct modifications or localizations cause different or opposite effects. Never renames the original parent node."
+})
 
 
 
@@ -2247,12 +2257,14 @@ def ingest_verified_hypothesis_via_pipeline(card: dict, api_key: str, selected_m
 
     use_reflection = st.session_state.get("use_reflection", True)
     entity_language = st.session_state.get("entity_language", "关闭 (保持原文语言)")
+    cur_enable_state = st.session_state.get("enable_state_splitting", False)
 
     # 1. 实体抽取与自我反思
     new_entities = agent.extract_entities_with_reflection(
         abstract,
         use_reflection=use_reflection,
-        entity_lang=entity_language
+        entity_lang=entity_language,
+        enable_state_splitting=cur_enable_state
     )
 
     # 2. 文献注册与溯源标签 (PMID)
@@ -2286,7 +2298,13 @@ def ingest_verified_hypothesis_via_pipeline(card: dict, api_key: str, selected_m
         rel["weight"] = 1
 
     # 4. 全局实体对齐映射
-    alignment_map = agent.align_global_entities(st.session_state.master_entities, new_entities)
+    alignment_map = agent.align_global_entities(
+        st.session_state.master_entities,
+        new_entities,
+        master_relations=st.session_state.master_relations,
+        new_relations=new_relations,
+        enable_state_splitting=cur_enable_state
+    )
 
     aligned_new_entities = []
     master_names = {ent["standard_name"]: ent for ent in st.session_state.master_entities}
@@ -2354,6 +2372,10 @@ def ingest_verified_hypothesis_via_pipeline(card: dict, api_key: str, selected_m
     all_rels = st.session_state.master_relations + new_relations
     st.session_state.master_relations = consolidate_homogeneous_relations(all_rels)
     st.session_state.master_entities.extend(aligned_new_entities)
+    if cur_enable_state:
+        st.session_state.master_entities, st.session_state.master_relations = ensure_state_hierarchy_relations(
+            st.session_state.master_entities, st.session_state.master_relations
+        )
 
     # 7. 拓展历史日志记录
     log_entry = f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] PMID: {pmid} | Title: {title} (Verified Hypothesis: {node_a} ⟷ {node_b})\n"
@@ -3888,11 +3910,13 @@ with left_col:
                                 current_enable_syn = (
                                     st.session_state.get("enable_concept_synthesis", False) if current_enable_abs else False
                                 )
+                                current_enable_state = st.session_state.get("enable_state_splitting", False)
                                 new_entities = agent.extract_entities_with_reflection(abs_text,
                                                                                       use_reflection=current_use_ref,
                                                                                       entity_lang=current_lang,
                                                                                       enable_abstract_entities=current_enable_abs,
-                                                                                      enable_concept_synthesis=current_enable_syn)
+                                                                                      enable_concept_synthesis=current_enable_syn,
+                                                                                      enable_state_splitting=current_enable_state)
                                 pmid_tag = f"PubMed:{pmid}"
                                 v_hash = f"pmid:{pmid}"
                                 register_or_update_paper(
@@ -3922,6 +3946,10 @@ with left_col:
                             st.session_state.master_relations = consolidate_homogeneous_relations(
                                 st.session_state.master_relations
                             )
+                            if st.session_state.get("enable_state_splitting", False):
+                                st.session_state.master_entities, st.session_state.master_relations = ensure_state_hierarchy_relations(
+                                    st.session_state.master_entities, st.session_state.master_relations
+                                )
                             my_bar.progress(1.0, text=t("msg_graph_done"))
                             st.toast(t("toast_start_success"), icon="🎉")
                             st.session_state.show_results = True
@@ -3952,6 +3980,16 @@ with left_col:
             t("toggle_append_mode"),
             value=st.session_state.get("append_mode", True),
             key="append_mode",
+            persist_state="session",
+            on_change=save_config
+        )
+        if "enable_state_splitting" not in st.session_state:
+            st.session_state["enable_state_splitting"] = False
+        enable_state_splitting = st.toggle(
+            t("toggle_state_splitting"),
+            value=st.session_state.get("enable_state_splitting", False),
+            key="enable_state_splitting",
+            help=t("toggle_state_splitting_help"),
             persist_state="session",
             on_change=save_config
         )
@@ -4523,7 +4561,8 @@ if uploaded_file and start_button:
                     vision_model=resolved_vision_model_id if 'resolved_vision_model_id' in locals() else None,
                     enable_relation_grounding=enable_relation_grounding,
                     enable_abstract_entities=enable_abstract_entities,
-                    enable_concept_synthesis=effective_concept_synthesis
+                    enable_concept_synthesis=effective_concept_synthesis,
+                    enable_state_splitting=enable_state_splitting
                 )
                 if hasattr(pipeline, "last_figure_transcriptions") and pipeline.last_figure_transcriptions:
                     cur_trans = st.session_state.setdefault("figure_transcriptions", {})
@@ -4535,7 +4574,10 @@ if uploaded_file and start_button:
                     # 1. 调用大模型获取跨文献同义词映射表 (如 {"TP53": "p53"})
                     alignment_map = pipeline.agent.align_global_entities(
                         st.session_state.master_entities,
-                        new_entities
+                        new_entities,
+                        master_relations=st.session_state.master_relations,
+                        new_relations=new_relations,
+                        enable_state_splitting=enable_state_splitting
                     )
 
                     if alignment_map:
@@ -4593,6 +4635,10 @@ if uploaded_file and start_button:
 
                     # 5. 将去重对齐后的新实体并入全局实体列表
                     st.session_state.master_entities.extend(aligned_new_entities)
+                    if enable_state_splitting:
+                        st.session_state.master_entities, st.session_state.master_relations = ensure_state_hierarchy_relations(
+                            st.session_state.master_entities, st.session_state.master_relations
+                        )
 
             elif append_mode:
                 st.session_state.master_entities.extend(new_entities)
@@ -5887,11 +5933,13 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                                 q_enable_syn = (
                                     st.session_state.get("enable_concept_synthesis", False) if q_enable_abs else False
                                 )
+                                q_enable_state = st.session_state.get("enable_state_splitting", False)
                                 new_entities = agent.extract_entities_with_reflection(abstract,
                                                                                       use_reflection=use_reflection,
                                                                                       entity_lang=entity_language,
                                                                                       enable_abstract_entities=q_enable_abs,
-                                                                                      enable_concept_synthesis=q_enable_syn)
+                                                                                      enable_concept_synthesis=q_enable_syn,
+                                                                                      enable_state_splitting=q_enable_state)
                                 pmid_tag = f"PubMed:{pmid}"
                                 v_hash = f"pmid:{pmid}"
                                 register_or_update_paper(
@@ -5918,7 +5966,11 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                                     rel["weight"] = 1
 
                                 alignment_map = agent.align_global_entities(
-                                    st.session_state.master_entities, new_entities)
+                                    st.session_state.master_entities,
+                                    new_entities,
+                                    master_relations=st.session_state.master_relations,
+                                    new_relations=new_relations,
+                                    enable_state_splitting=q_enable_state)
 
                                 aligned_new_entities = []
                                 master_names = {ent["standard_name"]: ent for ent in
@@ -5965,6 +6017,10 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                                 all_rels = st.session_state.master_relations + new_relations
                                 st.session_state.master_relations = consolidate_homogeneous_relations(all_rels)
                                 st.session_state.master_entities.extend(aligned_new_entities)
+                                if q_enable_state:
+                                    st.session_state.master_entities, st.session_state.master_relations = ensure_state_hierarchy_relations(
+                                        st.session_state.master_entities, st.session_state.master_relations
+                                    )
 
                                 # 记录拓展历史日志（全局与工程专属）
                                 log_entry = f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] PMID: {pmid} | Title: {title}\n"
@@ -6193,8 +6249,13 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
 
                         agent = BioBrainAgent(api_key=api_key.strip(),model=selected_model_id,base_url=base_url)
 
-                        alignment_map = agent.align_global_entities(st.session_state.master_entities,
-                                                                    new_ents)
+                        b_enable_state = st.session_state.get("enable_state_splitting", False)
+                        alignment_map = agent.align_global_entities(
+                            st.session_state.master_entities,
+                            new_ents,
+                            master_relations=st.session_state.master_relations,
+                            new_relations=new_rels,
+                            enable_state_splitting=b_enable_state)
 
                         for new_ent in new_ents:
                             if new_ent["standard_name"] not in [e["standard_name"] for e in
@@ -6210,6 +6271,10 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
 
                         all_rels = st.session_state.master_relations + new_rels
                         st.session_state.master_relations = consolidate_homogeneous_relations(all_rels)
+                        if b_enable_state:
+                            st.session_state.master_entities, st.session_state.master_relations = ensure_state_hierarchy_relations(
+                                st.session_state.master_entities, st.session_state.master_relations
+                            )
 
                         for existing_rel in st.session_state.master_relations:
                             src = existing_rel.get("source", "").strip()

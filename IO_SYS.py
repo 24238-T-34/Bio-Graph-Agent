@@ -66,14 +66,53 @@ class PDFProcessor:
                 print(f"❌ [PDFProcessor] 双引擎读取均告失败: {e}")
                 return []
 
-        # 清理多余空格并切块
+        # 清理多余空格并按句末标点/空格边界对齐切块，避免腰斩单词或证据句
         text = " ".join(text.split())
         chunks = []
+        total_len = len(text)
         start = 0
-        while start < len(text):
-            end = start + self.chunk_size
-            chunks.append(text[start:end])
-            start += (self.chunk_size - self.overlap)
+        while start < total_len:
+            raw_end = min(total_len, start + self.chunk_size)
+            end = raw_end
+            if raw_end < total_len:
+                min_break = start + int(self.chunk_size * 0.6)
+                window = text[min_break:raw_end]
+                best_rel = -1
+                for sep in [". ", "。", "；", "; ", "? ", "! "]:
+                    pos = window.rfind(sep)
+                    if pos != -1:
+                        cand = pos + len(sep)
+                        if cand > best_rel:
+                            best_rel = cand
+                if best_rel != -1:
+                    end = min_break + best_rel
+                else:
+                    sp = window.rfind(" ")
+                    if sp != -1:
+                        end = min_break + sp + 1
+
+            chunk_str = text[start:end].strip()
+            if chunk_str:
+                chunks.append(chunk_str)
+            if end >= total_len:
+                break
+
+            next_start = max(start + 1, end - self.overlap)
+            # 起点同样向后对齐到完整词/句首，避免出现 "r NTA)" 截断开头
+            if next_start > 0 and next_start < total_len:
+                back_window = text[max(start, next_start - 120):next_start]
+                sent_pos = -1
+                for sep in [". ", "。", "; ", "；"]:
+                    p = back_window.rfind(sep)
+                    if p != -1:
+                        sent_pos = max(sent_pos, p + len(sep))
+                if sent_pos != -1:
+                    next_start = max(start, next_start - 120) + sent_pos
+                elif not text[next_start - 1].isspace():
+                    sp_fwd = text.find(" ", next_start)
+                    if sp_fwd != -1 and sp_fwd < end:
+                        next_start = sp_fwd + 1
+            start = next_start
 
         print(f"✅ [PDFProcessor] 文献切分完成，共 {len(chunks)} 个片段。")
         return chunks
