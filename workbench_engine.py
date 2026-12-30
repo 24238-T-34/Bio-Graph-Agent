@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 from typing import Dict, List, Any, Optional, Tuple, Callable
 import networkx as nx
+from eval_logger import write_metrics_json
 
 
 class RulePreFilter:
@@ -614,6 +615,10 @@ class WorkbenchAnalysisEngine:
         执行完整的工作台分级分析工作流（支持 ThreadPoolExecutor 多线程高并发加速与中英双语运行回显）
         """
         is_en = "en" in str(language).lower()
+        run_t0 = time.perf_counter()
+        self.last_run_metrics = None
+        if self.llm_agent and hasattr(self.llm_agent, "reset_metrics"):
+            self.llm_agent.reset_metrics()
 
         def log(msg: str):
             if log_callback:
@@ -889,6 +894,38 @@ class WorkbenchAnalysisEngine:
         self.stats["uncertain_nodes"] = uncertain_cnt
         self.stats["resolved_nodes"] = resolved_cnt
         self.stats["uncertain_nodes"] = uncertain_cnt
+
+        elapsed_sec = round(time.perf_counter() - run_t0, 3)
+        agent_snap = self.llm_agent.get_metrics_snapshot() if (self.llm_agent and hasattr(self.llm_agent, "get_metrics_snapshot")) else {}
+        tok_snap = dict(agent_snap.get("tokens", {}))
+        est_calls = tok_snap.pop("estimated_calls", 0)
+        tok_snap["estimated"] = bool(est_calls > 0)
+        tok_snap["estimated_calls"] = est_calls
+        metrics_payload = {
+            "model": getattr(self.llm_agent, "model", "") if self.llm_agent else "",
+            "reasoning_effort": (
+                getattr(self.llm_agent, "reasoning_effort", None) or getattr(self.llm_agent, "default_reasoning_effort", "auto")
+            ) if self.llm_agent else "auto",
+            "ontology_id": self.ontology.get("id", "universal_biored"),
+            "max_workers": workers_cnt,
+            "elapsed_sec": elapsed_sec,
+            "tiers": {
+                "rule_prefilter": self.stats.get("round0_hits", 0),
+                "round1": self.stats.get("round1_hits", 0),
+                "round2": self.stats.get("round2_hits", 0),
+                "round3": self.stats.get("round3_hits", 0),
+            },
+            "llm_calls": agent_snap.get("llm_calls", {}),
+            "tokens": tok_snap,
+            "output": {
+                "total_nodes": total_nodes,
+                "total_relations": total_rels,
+                "resolved_nodes": resolved_cnt,
+                "uncertain_nodes": uncertain_cnt,
+            },
+        }
+        self.last_run_metrics = metrics_payload
+        write_metrics_json("workbench", metrics_payload, label=self.ontology.get("id", "workbench"))
 
         if progress_callback:
             progress_callback(1.0, "分析全部完成！正在渲染工作台图谱...")

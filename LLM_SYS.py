@@ -2,8 +2,10 @@
 
 import json
 import re
+import threading
 import time
 from openai import OpenAI
+from eval_logger import append_llm_trace, estimate_tokens, metrics_enabled, trace_llm_enabled
 
 
 class BioBrainAgent:
@@ -16,7 +18,94 @@ class BioBrainAgent:
         self.base_url = base_url
         self.model = model
         self.reasoning_effort = reasoning_effort
+        self._metrics_lock = threading.Lock()
+        self.reset_metrics()
         print(f"🔧 [System] 已加载底层模型: {self.model}")
+
+    def reset_metrics(self):
+        """重置本轮线程安全的运行指标统计。"""
+        with self._metrics_lock:
+            self._metrics = {
+                "llm_calls": {"total": 0, "succeeded": 0, "failed": 0, "retries": 0},
+                "tokens": {"prompt": 0, "completion": 0, "total": 0, "estimated_calls": 0},
+                "reflection": {
+                    "step1_5_removed": 0,
+                    "step1_5_added": 0,
+                    "step2_5b_fixed": 0,
+                    "step2_5b_dropped": 0,
+                },
+            }
+
+    def get_metrics_snapshot(self):
+        """返回当前累计指标快照（深拷贝字典）。"""
+        with self._metrics_lock:
+            return {
+                "llm_calls": dict(self._metrics["llm_calls"]),
+                "tokens": dict(self._metrics["tokens"]),
+                "reflection": dict(self._metrics["reflection"]),
+            }
+
+    def _record_llm_call(self, target_model, effort, system_prompt, user_content, response_obj=None, raw_content=None, elapsed_sec=0.0, error=None, retries=0, stage="ask_llm"):
+        prompt_tok = 0
+        comp_tok = 0
+        total_tok = 0
+        estimated = False
+
+        if response_obj is not None:
+            usage = getattr(response_obj, "usage", None)
+            if usage is not None:
+                p_val = getattr(usage, "prompt_tokens", None)
+                c_val = getattr(usage, "completion_tokens", None)
+                t_val = getattr(usage, "total_tokens", None)
+                if p_val is not None or c_val is not None or t_val is not None:
+                    prompt_tok = int(p_val or 0)
+                    comp_tok = int(c_val or 0)
+                    total_tok = int(t_val or (prompt_tok + comp_tok))
+                else:
+                    estimated = True
+            else:
+                estimated = True
+        else:
+            estimated = True
+
+        if estimated:
+            prompt_tok = estimate_tokens(f"{system_prompt}\n{user_content}")
+            comp_tok = estimate_tokens(raw_content or "")
+            total_tok = prompt_tok + comp_tok
+
+        if metrics_enabled() or trace_llm_enabled():
+            with self._metrics_lock:
+                self._metrics["llm_calls"]["total"] += 1
+                if error is None:
+                    self._metrics["llm_calls"]["succeeded"] += 1
+                else:
+                    self._metrics["llm_calls"]["failed"] += 1
+                self._metrics["llm_calls"]["retries"] += int(retries or 0)
+                self._metrics["tokens"]["prompt"] += prompt_tok
+                self._metrics["tokens"]["completion"] += comp_tok
+                self._metrics["tokens"]["total"] += total_tok
+                if estimated:
+                    self._metrics["tokens"]["estimated_calls"] += 1
+
+        if trace_llm_enabled():
+            append_llm_trace({
+                "stage": stage,
+                "model": target_model,
+                "reasoning_effort": effort,
+                "elapsed_sec": round(float(elapsed_sec), 3),
+                "retries": int(retries or 0),
+                "ok": error is None,
+                "error": str(error) if error is not None else None,
+                "usage": {
+                    "prompt": prompt_tok,
+                    "completion": comp_tok,
+                    "total": total_tok,
+                    "estimated": estimated,
+                },
+                "system_prompt": system_prompt,
+                "user_content": user_content,
+                "raw_response": raw_content,
+            })
 
     def _clean_json_string(self, raw_str):
         """校验模型返回内容非空并剥离 Markdown JSON 代码围栏标记。"""
@@ -50,6 +139,8 @@ class BioBrainAgent:
             extra_kwargs["extra_body"] = {"reasoning": {"effort": eff}}
 
         last_exception = None
+        retries_used = 0
+        t0 = time.perf_counter()
         for attempt in range(max_retries):
             try:
                 # 发起真正的 API 请求（放宽至 120s 避免高思考等级模型并发超时）
@@ -63,19 +154,41 @@ class BioBrainAgent:
                     timeout=120.0,
                     **extra_kwargs
                 )
-                # 只有成功拿到 response，才会执行这一行
-                return response.choices[0].message.content
+                content = response.choices[0].message.content
+                self._record_llm_call(
+                    target_model=target_model,
+                    effort=eff,
+                    system_prompt=system_prompt,
+                    user_content=user_content,
+                    response_obj=response,
+                    raw_content=content,
+                    elapsed_sec=time.perf_counter() - t0,
+                    retries=retries_used,
+                    stage="ask_llm",
+                )
+                return content
 
             except Exception as e:
                 last_exception = e
                 err_str = str(e).lower()
                 # 针对限流 429、并发冲突或临时网络连接波动进行指数退避重试
                 if ("429" in err_str or "rate" in err_str or "timeout" in err_str or "connection" in err_str) and attempt < max_retries - 1:
+                    retries_used += 1
                     sleep_time = base_delay * (2 ** attempt)
                     print(f"\n⚠️ [LLM API 遇到限流或网络波动] 正在进行第 {attempt + 1}/{max_retries} 次指数退避重试，等待 {sleep_time:.1f} 秒... 原因: {e}")
                     time.sleep(sleep_time)
                     continue
                 else:
+                    self._record_llm_call(
+                        target_model=target_model,
+                        effort=eff,
+                        system_prompt=system_prompt,
+                        user_content=user_content,
+                        elapsed_sec=time.perf_counter() - t0,
+                        error=e,
+                        retries=retries_used,
+                        stage="ask_llm",
+                    )
                     # 不可重试异常或重试次数耗尽时输出终端日志并向上抛出
                     print(f"\n🚨 [LLM API 核心报错] 接口请求失败了！真实死因 -> {e}")
                     raise e
@@ -403,7 +516,25 @@ class BioBrainAgent:
             try:
                 raw_final = self._ask_llm(prompt_s1_5, reflection_input)
                 parsed = json.loads(self._clean_json_string(raw_final))  # 将反思后的结果作为最终结果
-                return self._sanitize_entity_dict(parsed, entity_lang=entity_lang)
+                sanitized_final = self._sanitize_entity_dict(parsed, entity_lang=entity_lang)
+                try:
+                    s1_parsed = json.loads(self._clean_json_string(cleaned_s1))
+                    s1_names = {
+                        str(e.get("standard_name", "")).strip().lower()
+                        for e in (s1_parsed if isinstance(s1_parsed, list) else [])
+                        if isinstance(e, dict) and str(e.get("standard_name", "")).strip()
+                    }
+                    s15_names = {
+                        str(e.get("standard_name", "")).strip().lower()
+                        for e in sanitized_final
+                        if isinstance(e, dict) and str(e.get("standard_name", "")).strip()
+                    }
+                    with self._metrics_lock:
+                        self._metrics["reflection"]["step1_5_removed"] += len(s1_names - s15_names)
+                        self._metrics["reflection"]["step1_5_added"] += len(s15_names - s1_names)
+                except Exception:
+                    pass
+                return sanitized_final
             except Exception as e:
                 print(f"   ❌ [Step 1.5/2] 反思阶段请求失败或超时: {e}")
                 return []
@@ -701,6 +832,9 @@ class BioBrainAgent:
 
         if fix_count or drop_count:
             print(f"    ✅ [Step 2.5b] 关系核验完成：修正 {fix_count} 条，剔除 {drop_count} 条。")
+        with self._metrics_lock:
+            self._metrics["reflection"]["step2_5b_fixed"] += fix_count
+            self._metrics["reflection"]["step2_5b_dropped"] += drop_count
         return updated
 
     def verify_and_clean_abstract(self, raw_abstract):
@@ -713,6 +847,7 @@ class BioBrainAgent:
         {raw_abstract}
         """
 
+        t0 = time.perf_counter()
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -720,6 +855,16 @@ class BioBrainAgent:
                 temperature=0.0
             )
             reply = response.choices[0].message.content.strip().upper()
+            self._record_llm_call(
+                target_model=self.model,
+                effort="auto",
+                system_prompt="",
+                user_content=prompt,
+                response_obj=response,
+                raw_content=reply,
+                elapsed_sec=time.perf_counter() - t0,
+                stage="verify_abstract",
+            )
 
             # 若判定为有效摘要，无损返回原始文本
             if "YES" in reply:
@@ -727,6 +872,15 @@ class BioBrainAgent:
             else:
                 return "[NOT_ABSTRACT]"
         except Exception as e:
+            self._record_llm_call(
+                target_model=self.model,
+                effort="auto",
+                system_prompt="",
+                user_content=prompt,
+                elapsed_sec=time.perf_counter() - t0,
+                error=e,
+                stage="verify_abstract",
+            )
             print(f"⚠️ 质检失败: {e}，默认保留原文。")
             return raw_abstract
 
@@ -747,12 +901,36 @@ class BioBrainAgent:
         论文文本：
         {full_text}
         """
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.1
-        )
-        return response.choices[0].message.content.strip()
+        t0 = time.perf_counter()
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1
+            )
+            content = response.choices[0].message.content.strip()
+            self._record_llm_call(
+                target_model=self.model,
+                effort="auto",
+                system_prompt="",
+                user_content=prompt,
+                response_obj=response,
+                raw_content=content,
+                elapsed_sec=time.perf_counter() - t0,
+                stage="fallback_extract_abstract",
+            )
+            return content
+        except Exception as e:
+            self._record_llm_call(
+                target_model=self.model,
+                effort="auto",
+                system_prompt="",
+                user_content=prompt,
+                elapsed_sec=time.perf_counter() - t0,
+                error=e,
+                stage="fallback_extract_abstract",
+            )
+            raise e
 
     def align_global_entities(self, master_entities, new_entities, master_relations=None, new_relations=None, enable_state_splitting: bool = False):
         """🌟 核心大招：跨文献实体对齐融合器（支持别名增强与状态尾缀微上下文裁决）"""

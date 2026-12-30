@@ -2,8 +2,11 @@
 
 from LLM_SYS import BioBrainAgent
 from IO_SYS import GraphVisualizer,PDFProcessor
+from eval_logger import write_metrics_json
 import os
 import re
+import time
+import threading
 import collections
 import concurrent.futures
 
@@ -844,6 +847,9 @@ class BioGraphPipeline:
         self.global_entities = []  # 存储格式：[{"standard_name": "...", "aliases": [...]}]
         self.global_relations = []  # 存储格式：[{"source": "...", "target": "...", "relation": "...", "evidence": "..."}]
         self.last_figure_transcriptions = {}
+        self.last_run_metrics = None
+        self._grounding_lock = threading.Lock()
+        self._grounding_stats = {"recovered": 0, "dropped_ungrounded": 0, "dropped_disabled": 0}
 
     @staticmethod
     def _canonical_entity_key(name: str) -> str:
@@ -1081,6 +1087,8 @@ class BioGraphPipeline:
         std_map = self._build_std_map(ents)
 
         recovered_entities_count = 0
+        dropped_ungrounded_count = 0
+        dropped_disabled_count = 0
         valid_relations = []
 
         for rel in rels:
@@ -1123,11 +1131,13 @@ class BioGraphPipeline:
                         else:
                             # 原文与证据均无支撑，判定为模型幻觉并剔除该关系
                             print(f"   🛡️ [幻觉终审拦截] 端点 '{node_name}' 未在文献原文中找到任何文字支撑，已安全剔除虚构关系: '{s_raw}' -> '{t_raw}'")
+                            dropped_ungrounded_count += 1
                             rel_valid = False
                             break
                     else:
                         # 补漏关闭：严格丢弃未登记端点
                         print(f"   ⚠️ [未登记端点拦截] 端点 '{node_name}' 未在实体库中登记 (补漏开关已关闭)，已剔除该关系: '{s_raw}' -> '{t_raw}'")
+                        dropped_disabled_count += 1
                         rel_valid = False
                         break
 
@@ -1137,11 +1147,23 @@ class BioGraphPipeline:
         if recovered_entities_count > 0:
             print(f"   🧬 [切块汇总] 本切块通过正则文献兜底成功抢救落实了 {recovered_entities_count} 个漏检实体！")
 
+        with self._grounding_lock:
+            self._grounding_stats["recovered"] += recovered_entities_count
+            self._grounding_stats["dropped_ungrounded"] += dropped_ungrounded_count
+            self._grounding_stats["dropped_disabled"] += dropped_disabled_count
+
         return ents, valid_relations
 
     def run(self, pdf_path, start_page=0, end_page=None, is_summary_only=False,use_reflection=True,source_name="未知文献",entity_lang="关闭 (保持原文语言)",output_lang="zh",progress_callback=None,concurrency=4,vision_strategy="off",vision_keyword="",vision_model=None,enable_relation_grounding=True,enable_abstract_entities=False,enable_concept_synthesis=False,enable_state_splitting=False,enable_post_reflection=False,enable_edge_conditions=True):
         """执行单篇 PDF 文献的全流程解析，返回抽取并规范化后的全局实体与关系列表。"""
         print("🚀 [Pipeline] 启动全自动化生物知识图谱构建系统...")
+        run_t0 = time.perf_counter()
+        self.last_run_metrics = None
+        step2_5a_deduped = 0
+        with self._grounding_lock:
+            self._grounding_stats = {"recovered": 0, "dropped_ungrounded": 0, "dropped_disabled": 0}
+        if hasattr(self.agent, "reset_metrics"):
+            self.agent.reset_metrics()
 
         current_source = os.path.basename(pdf_path)
 
@@ -1455,6 +1477,7 @@ class BioGraphPipeline:
                     removed_names.add(old_name)
 
                 if removed_names:
+                    step2_5a_deduped = len(removed_names)
                     self.global_entities = [
                         e for e in self.global_entities
                         if str(e.get("standard_name", "")).strip() not in removed_names
@@ -1488,6 +1511,47 @@ class BioGraphPipeline:
             self.global_relations = consolidate_homogeneous_relations(self.global_relations)
 
         print(f"\n📊 [Pipeline] 分析完毕！全局共捕获 {len(self.global_entities)} 个标准实体，{len(self.global_relations)} 条调控关系。")
+
+        elapsed_sec = round(time.perf_counter() - run_t0, 3)
+        agent_snap = self.agent.get_metrics_snapshot() if hasattr(self.agent, "get_metrics_snapshot") else {}
+        refl = dict(agent_snap.get("reflection", {}))
+        refl["step2_5a_deduped"] = step2_5a_deduped
+        with self._grounding_lock:
+            g_snap = dict(self._grounding_stats)
+        tok_snap = dict(agent_snap.get("tokens", {}))
+        est_calls = tok_snap.pop("estimated_calls", 0)
+        tok_snap["estimated"] = bool(est_calls > 0)
+        tok_snap["estimated_calls"] = est_calls
+        metrics_payload = {
+            "model": getattr(self.agent, "model", ""),
+            "reasoning_effort": getattr(self.agent, "reasoning_effort", None) or getattr(self.agent, "default_reasoning_effort", "auto"),
+            "source": source_name,
+            "page_range": [start_page + 1, end_page],
+            "concurrency": concurrency,
+            "elapsed_sec": elapsed_sec,
+            "switches": {
+                "is_summary_only": bool(is_summary_only),
+                "use_reflection": bool(use_reflection),
+                "vision_strategy": vision_strategy,
+                "enable_relation_grounding": bool(enable_relation_grounding),
+                "enable_abstract_entities": bool(enable_abstract_entities),
+                "enable_concept_synthesis": bool(enable_concept_synthesis),
+                "enable_state_splitting": bool(enable_state_splitting),
+                "enable_post_reflection": bool(enable_post_reflection),
+                "enable_edge_conditions": bool(enable_edge_conditions),
+            },
+            "llm_calls": agent_snap.get("llm_calls", {}),
+            "tokens": tok_snap,
+            "reflection": refl,
+            "grounding": g_snap,
+            "output": {
+                "entities": len(self.global_entities),
+                "relations": len(self.global_relations),
+                "figures_transcribed": len(self.last_figure_transcriptions),
+            },
+        }
+        self.last_run_metrics = metrics_payload
+        write_metrics_json("pipeline", metrics_payload, label=source_name)
 
         msg_done = (
             f"✨ Analysis complete! Caught {len(self.global_entities)} entities, {len(self.global_relations)} relations."

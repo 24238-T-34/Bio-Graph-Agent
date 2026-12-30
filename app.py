@@ -14,6 +14,7 @@ from back_logic import (
     ensure_state_hierarchy_relations,
     detect_split_state_candidates, execute_split_state
 )
+from eval_logger import create_pruning_audit, update_pruning_audit
 from IO_SYS import (
     extract_paper_title_and_pmid, sanitize_paper_filename,
     compute_file_content_hash, compute_source_identity_hash,
@@ -5448,6 +5449,17 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                                                        output_lang=st.session_state.get("ui_language", "zh"))
 
                     st.session_state.ai_suggestions = suggestions
+                    st.session_state.ai_suggestions_audit = create_pruning_audit(
+                        kind="diagnose_graph",
+                        proposals=suggestions,
+                        meta={
+                            "project_id": get_current_project_id(),
+                            "model": selected_model_id,
+                            "reasoning_effort": st.session_state.get("reasoning_effort", "auto"),
+                            "entity_count": len(st.session_state.master_entities),
+                            "relation_count": len(st.session_state.master_relations),
+                        }
+                    )
                     st.toast(t("toast_pruning_done"), icon="🤖")
                     st.rerun()
 
@@ -5472,11 +5484,11 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                     "PURIFY": 100,
                 }
                 sorted_suggestions = sorted(
-                    st.session_state.ai_suggestions,
-                    key=lambda x: ACTION_PRIORITY.get(x.get("action", ""), 60)
+                    enumerate(st.session_state.ai_suggestions),
+                    key=lambda pair: ACTION_PRIORITY.get(pair[1].get("action", ""), 60)
                 )
 
-                for i, sug in enumerate(sorted_suggestions):
+                for i, (orig_idx, sug) in enumerate(sorted_suggestions):
                     action = sug.get("action")
                     reason = sug.get("reason", t("no_reason"))
 
@@ -5529,13 +5541,17 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                         continue
 
                     if st.checkbox(label, value=default_checked, key=f"sug_{i}"):
-                        selected_actions.append(sug)
+                        selected_actions.append((orig_idx, sug))
 
                 st.markdown("---")
                 if st.form_submit_button(t("btn_confirm_pruning"), type="primary", use_container_width=True):
-
+                    before_counts = {
+                        "entities": len(st.session_state.master_entities),
+                        "relations": len(st.session_state.master_relations),
+                    }
+                    executed_indices = [idx_pair for idx_pair, _ in selected_actions]
                     # 核心执行引擎
-                    for act in selected_actions:
+                    for _, act in selected_actions:
                         if act["action"] == "MERGE":
                             target = act.get("target_node")
                             removes = act.get("nodes_to_remove", [])
@@ -5634,6 +5650,17 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                     st.session_state.master_relations = consolidate_homogeneous_relations(
                         st.session_state.master_relations
                     )
+                    update_pruning_audit(
+                        st.session_state.get("ai_suggestions_audit"),
+                        applied=True,
+                        executed_indices=executed_indices,
+                        before_counts=before_counts,
+                        after_counts={
+                            "entities": len(st.session_state.master_entities),
+                            "relations": len(st.session_state.master_relations),
+                        },
+                    )
+                    st.session_state.ai_suggestions_audit = None
                     st.session_state.ai_suggestions = []
                     st.toast(t("toast_pruning_exec_done"), icon="🎉")
                     redraw_and_update()
@@ -5664,6 +5691,17 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                         output_lang=st.session_state.get("ui_language", "zh")
                     )
                     st.session_state.node_prune_suggestions = prune_suggestions
+                    st.session_state.node_prune_audit = create_pruning_audit(
+                        kind="intent_pruning",
+                        proposals=prune_suggestions,
+                        meta={
+                            "project_id": get_current_project_id(),
+                            "model": selected_model_id,
+                            "user_interest": user_interest,
+                            "entity_count": len(st.session_state.master_entities),
+                            "relation_count": len(st.session_state.master_relations),
+                        }
+                    )
                     st.toast(t("toast_find_irrelevant_done"), icon="🤖")
                     st.rerun()
 
@@ -5713,8 +5751,17 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
             col_prune_y, col_prune_n = st.columns(2)
             with col_prune_y:
                 if st.button(t("btn_execute_purge"), type="primary", use_container_width=True):
+                    before_counts = {
+                        "entities": len(st.session_state.master_entities),
+                        "relations": len(st.session_state.master_relations),
+                    }
                     nodes_to_delete = edited_prune_df[edited_prune_df[col_del_txt] == True][
                         col_name_txt].tolist()
+                    del_set = set(nodes_to_delete)
+                    exec_idxs = [
+                        i for i, item in enumerate(st.session_state.node_prune_suggestions or [])
+                        if item.get("node_name", "") in del_set
+                    ]
                     if nodes_to_delete:
                         st.session_state.master_entities = [
                             e for e in st.session_state.master_entities if
@@ -5726,11 +5773,28 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                         ]
                         st.toast(t("toast_purge_success").format(count=len(nodes_to_delete)), icon="🎉")
 
+                    update_pruning_audit(
+                        st.session_state.get("node_prune_audit"),
+                        applied=True,
+                        executed_indices=exec_idxs,
+                        before_counts=before_counts,
+                        after_counts={
+                            "entities": len(st.session_state.master_entities),
+                            "relations": len(st.session_state.master_relations),
+                        },
+                    )
+                    st.session_state.node_prune_audit = None
                     st.session_state.node_prune_suggestions = None
                     redraw_and_update()
                     st.rerun()
             with col_prune_n:
                 if st.button(t("btn_cancel_purge"), use_container_width=True):
+                    update_pruning_audit(
+                        st.session_state.get("node_prune_audit"),
+                        applied=False,
+                        cancelled=True,
+                    )
+                    st.session_state.node_prune_audit = None
                     st.session_state.node_prune_suggestions = None
                     st.rerun()
 
@@ -5931,6 +5995,18 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                         output_lang=st.session_state.get("ui_language", "zh")
                     )
                     st.session_state.state_split_suggestions = split_suggestions
+                    st.session_state.state_split_audit = create_pruning_audit(
+                        kind="state_split",
+                        proposals=split_suggestions,
+                        meta={
+                            "project_id": get_current_project_id(),
+                            "model": selected_model_id,
+                            "reasoning_effort": st.session_state.get("reasoning_effort", "auto"),
+                            "candidates": list(selected_split_cands),
+                            "entity_count": len(st.session_state.master_entities),
+                            "relation_count": len(st.session_state.master_relations),
+                        }
+                    )
                     st.session_state.state_split_scanned = True
                     st.toast(t("toast_state_split_scan_done").format(count=len(split_suggestions)), icon="🧬")
                     st.rerun()
@@ -5953,7 +6029,7 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                     total_edges = sum(len(sp.get("edges", []) or []) for sp in valid_child_items)
                     chk_label = f"🧬 **`{p_node}`** ➔ {', '.join(f'`{c}`' for c in child_names)}（{t('lbl_split_preview_item').format(edge_count=total_edges)}）| {reason}"
                     if st.checkbox(chk_label, value=False, key=f"chk_state_split_{idx}"):
-                        chosen_splits.append(sug)
+                        chosen_splits.append((idx, sug))
                     preview_lines = []
                     for sp in valid_child_items:
                         cn = str(sp.get("standard_name", "")).strip()
@@ -5979,8 +6055,13 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                             str(e.get("standard_name", "")).strip()
                             for e in st.session_state.master_entities if isinstance(e, dict)
                         }
+                        before_counts = {
+                            "entities": len(st.session_state.master_entities),
+                            "relations": len(st.session_state.master_relations),
+                        }
+                        exec_split_idxs = [sp_idx for sp_idx, _ in chosen_splits]
                         total_moved = 0
-                        for act in chosen_splits:
+                        for _, act in chosen_splits:
                             prev_rels = [
                                 (str(r.get("source", "")), str(r.get("target", "")), str(r.get("relation", "")))
                                 for r in st.session_state.master_relations if isinstance(r, dict)
@@ -6002,6 +6083,17 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                             for e in st.session_state.master_entities if isinstance(e, dict)
                         }
                         created_n = len(after_ents - before_ents)
+                        update_pruning_audit(
+                            st.session_state.get("state_split_audit"),
+                            applied=bool(created_n > 0 or total_moved > 0),
+                            executed_indices=exec_split_idxs if (created_n > 0 or total_moved > 0) else [],
+                            before_counts=before_counts,
+                            after_counts={
+                                "entities": len(st.session_state.master_entities),
+                                "relations": len(st.session_state.master_relations),
+                            },
+                        )
+                        st.session_state.state_split_audit = None
                         st.session_state.state_split_suggestions = []
                         st.session_state.state_split_scanned = False
                         if "sel_split_candidates" in st.session_state:
@@ -6013,6 +6105,12 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                             redraw_and_update()
                         st.rerun()
                 elif cancel_split_btn:
+                    update_pruning_audit(
+                        st.session_state.get("state_split_audit"),
+                        applied=False,
+                        cancelled=True,
+                    )
+                    st.session_state.state_split_audit = None
                     st.session_state.state_split_suggestions = []
                     st.session_state.state_split_scanned = False
                     st.rerun()

@@ -31,12 +31,14 @@ __pycache__/
 
 lib/
 .expanded_logs/
+.eval_logs/
 .doc/
 
 # 本地运行时与辅助配置
 .agents/
 .bio_graph_config.json
 start_wsl.bat
+start_wsl_eval.bat
 share_to_ipad.sh
 
 # 项目工程本地归档库与记忆库文件
