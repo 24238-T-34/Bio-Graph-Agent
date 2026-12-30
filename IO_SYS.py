@@ -377,6 +377,52 @@ class GraphVisualizer:
         self.bgcolor = bgcolor
         self.font_color = font_color
 
+    @staticmethod
+    def _normalize_edge_conditions(raw_conditions) -> list:
+        """规整边条件列表（兼容 list/str/None 与旧存档缺省），保持首次出现大小写去重。"""
+        if not raw_conditions:
+            return []
+        import re
+        if isinstance(raw_conditions, str):
+            items = [x.strip() for x in re.split(r'[;；|]', raw_conditions) if x.strip()]
+        elif isinstance(raw_conditions, list):
+            items = [str(x).strip() for x in raw_conditions if x is not None and str(x).strip()]
+        else:
+            return []
+        deduped = []
+        seen = set()
+        for c in items:
+            cl = c.lower()
+            if cl in ("none", "n/a", "null", "无", "未知") or cl in seen:
+                continue
+            seen.add(cl)
+            deduped.append(c)
+        return deduped
+
+    @staticmethod
+    def _find_conflict_pairs(relations) -> set:
+        """识别同时存在有向 '正作用' 与 '负作用' 的同向节点对，用于仅在冲突边上显示简短条件标签。"""
+        polarities = {}
+        for item in relations or []:
+            if not isinstance(item, dict):
+                continue
+            s = str(item.get("source", "")).strip()
+            t = str(item.get("target", "")).strip()
+            rel = str(item.get("relation", "")).strip()
+            if not s or not t or s == t:
+                continue
+            if rel in ("正作用", "负作用"):
+                polarities.setdefault((s, t), set()).add(rel)
+        return {pair for pair, pols in polarities.items() if len(pols) > 1}
+
+    @staticmethod
+    def _short_condition_label(conds: list, max_len: int = 24) -> str:
+        """生成用于冲突边画布标注的简短条件标签。"""
+        if not conds:
+            return ""
+        text = conds[0] if len(conds) == 1 else f"{conds[0]} / {conds[1]}"
+        return (text[:max_len - 1] + "…") if len(text) > max_len else text
+
     def generate_html(self, global_entities, global_relations, output_file="bio_knowledge_graph.html",
                       show_shortcuts=False,
                       empower_ontology=False, alpha_ontology=0.5,
@@ -465,7 +511,11 @@ class GraphVisualizer:
             node_size = 20 + heat_val * 3
             net.add_node(std_name, label=std_name, title=node_title, color="#4da6ff", size=node_size)
 
-        # 4. 绘制关系连线 (含防自环、隐藏过滤与核心主干加粗)
+        # 4. 绘制关系连线 (含防自环、隐藏过滤、核心主干加粗、实验条件与假说虚线)
+        lbl_cond = "🧪 Conditions" if is_en else "🧪 实验条件"
+        lbl_hypo = "💡 [Hypothesized / Pending Validation]" if is_en else "💡 [拓扑推演假说 / 待验证]"
+        conflict_pairs = self._find_conflict_pairs(global_relations)
+
         for item in global_relations:
             source = item.get("source")
             target = item.get("target")
@@ -477,6 +527,9 @@ class GraphVisualizer:
             rel_type = item.get("relation", "相关")
             evidence = item.get("evidence", "无")
             doc_source = item.get("doc_source", "未知文献")
+            conds = self._normalize_edge_conditions(item.get("conditions"))
+            raw_hypo = item.get("is_hypothesis", False)
+            is_hypothesis = (str(raw_hypo).lower() == "true") or (raw_hypo is True)
 
 
             # 兼容布尔与字符串形式的捷径开关参数
@@ -506,34 +559,48 @@ class GraphVisualizer:
 
 
             # 组装连线悬停说明
-            edge_title = f"{lbl_weight}: {rel_weight} {lbl_times}\n{lbl_rel}: {rel_type}\n{lbl_evi}: {evidence}\n{lbl_doc_src}: {doc_source}"
-
+            title_parts = []
+            if is_hypothesis:
+                title_parts.append(lbl_hypo)
             if is_shortcut:
-                edge_title = f"{lbl_shortcut}\n" + edge_title
+                title_parts.append(lbl_shortcut)
+            title_parts.append(f"{lbl_weight}: {rel_weight} {lbl_times}")
+            title_parts.append(f"{lbl_rel}: {rel_type}")
+            if conds:
+                title_parts.append(f"{lbl_cond}: {' | '.join(conds)}")
+            title_parts.append(f"{lbl_evi}: {evidence}")
+            title_parts.append(f"{lbl_doc_src}: {doc_source}")
+            edge_title = "\n".join(title_parts)
 
-            # 按关系极性与捷径状态确定边色彩、虚线与箭头样式
+            # 仅在同向正负冲突边上显示简短条件标签，平时保持画布清爽
+            edge_kwargs = {}
+            if (source, target) in conflict_pairs and conds:
+                edge_kwargs["label"] = self._short_condition_label(conds)
+                edge_kwargs["font"] = {"color": "#e5e7eb", "size": 10, "align": "middle", "strokeWidth": 2, "strokeColor": "#1a1a1a"}
+
+            # 按关系极性、捷径与假说状态确定边色彩、虚线与箭头样式
             shortcut_color = "#555555"
-            force_dashed = True if is_shortcut else False
+            force_dashed = True if (is_shortcut or is_hypothesis) else False
 
             if rel_type == "正作用":
                 final_color = shortcut_color if is_shortcut else "#00ff00"
                 net.add_edge(source, target, title=edge_title, color=final_color, arrows="to",
-                             width=display_width, dashes=force_dashed)
+                             width=display_width, dashes=force_dashed, **edge_kwargs)
 
             elif rel_type == "负作用":
                 final_color = shortcut_color if is_shortcut else "#ff3333"
                 net.add_edge(source, target, title=edge_title, color=final_color, arrows="to",
-                             width=display_width + 1, dashes=force_dashed)
+                             width=display_width + 1, dashes=force_dashed, **edge_kwargs)
 
             elif rel_type == "包含":
                 final_color = shortcut_color if is_shortcut else "#9b59b6"
                 net.add_edge(source, target, title=edge_title, color=final_color, arrows="to",
-                             width=display_width, dashes=force_dashed)
+                             width=display_width, dashes=force_dashed, **edge_kwargs)
 
             else:
                 final_color = shortcut_color if is_shortcut else "#aaaaaa"
                 net.add_edge(source, target, title=edge_title, color=final_color, arrows="",
-                             dashes=True, width=display_width)
+                             dashes=True, width=display_width, **edge_kwargs)
 
         net.save_graph(output_file)
         print(f"✨ [GraphVisualizer] 拓扑图已成功保存至: {output_file}")
@@ -709,6 +776,7 @@ class GraphVisualizer:
             )
 
         # 4. 绘制连线并标注深层机制谓词动词
+        wb_conflict_pairs = self._find_conflict_pairs(global_relations)
         for item in global_relations:
             source = item.get("source")
             target = item.get("target")
@@ -719,6 +787,9 @@ class GraphVisualizer:
             evidence = item.get("evidence", "无")
             doc_source = item.get("doc_source", "未知文献")
             rel_weight = item.get("weight", 1)
+            conds = self._normalize_edge_conditions(item.get("conditions"))
+            raw_hypo = item.get("is_hypothesis", False)
+            is_hypothesis = (str(raw_hypo).lower() == "true") or (raw_hypo is True)
 
             # 探测幻觉节点
             for node in [source, target]:
@@ -783,11 +854,21 @@ class GraphVisualizer:
             lbl_edge_evi = "Evidence" if is_en else "文献原文证据"
             lbl_conf_txt = "Confidence" if is_en else "置信度"
             lbl_reason_txt = "Reasoning" if is_en else "依据"
+            lbl_cond_txt = "Conditions" if is_en else "实验条件"
+            lbl_hypo_txt = "[Hypothesized]" if is_en else "[推演假说]"
 
-            edge_title_lines = [
+            edge_title_lines = []
+            if is_hypothesis:
+                edge_title_lines.append(lbl_hypo_txt)
+                is_dashed = True
+            edge_title_lines.extend([
                 f"{lbl_edge_mech}: {rel_cat_lbl} ({edge_label})",
                 f"{lbl_orig_rel}: {rel_type}"
-            ]
+            ])
+            if conds:
+                edge_title_lines.append(f"{lbl_cond_txt}: {' | '.join(conds)}")
+                if (source, target) in wb_conflict_pairs:
+                    edge_label = f"{edge_label} ({self._short_condition_label(conds, max_len=18)})"
             if mech_reason:
                 edge_title_lines.append(f"{lbl_reason_txt}: {mech_reason}")
             if mech_conf > 0:
@@ -1136,10 +1217,18 @@ class GraphVisualizer:
             edge_title_lines = [
                 f"{src} ➔ {tgt} : {edge_label}"
             ]
+            pw_conds = self._normalize_edge_conditions(r.get("conditions"))
+            raw_pw_hypo = r.get("is_hypothesis", False)
+            is_pw_hypo = (str(raw_pw_hypo).lower() == "true") or (raw_pw_hypo is True)
+            if is_pw_hypo:
+                is_dashed = True
+                edge_title_lines.insert(0, "[Hypothesized]" if is_en else "[推演假说]")
             if is_in_loop:
                 edge_title_lines.append("🔄 [Feedback Loop Edge / 自调节闭环连线]" if not is_en else "🔄 [Feedback Loop Edge]")
             if mech_cat:
                 edge_title_lines.append(f"Category: {mech_cat}")
+            if pw_conds:
+                edge_title_lines.append(("Conditions: " if is_en else "实验条件: ") + " | ".join(pw_conds))
             if evidence and evidence != "无":
                 edge_title_lines.append(f"Evidence: {evidence}")
             edge_title_lines.append(f"Source: {doc_source}")

@@ -413,8 +413,8 @@ class BioBrainAgent:
             parsed = json.loads(self._clean_json_string(raw_final))
             return self._sanitize_entity_dict(parsed, entity_lang=entity_lang)
 
-    def extract_relations(self, text, entities_list, enable_state_splitting: bool = False):
-        """根据实体字典，抽取文本中的实体关系"""
+    def extract_relations(self, text, entities_list, enable_state_splitting: bool = False, enable_edge_conditions: bool = True):
+        """根据实体字典，抽取文本中的实体关系（代码层默认常开可选 `conditions` 实验条件字段）"""
         if not entities_list:
             return []
 
@@ -432,6 +432,27 @@ class BioBrainAgent:
             if has_state_in_dict else ""
         )
 
+        if enable_edge_conditions:
+            cond_rule = (
+                "\n        5. 【外生实验条件 `conditions`（选填，宁缺毋滥）】：每条关系额外输出扁平字符串数组 `\"conditions\"`，记录原文明确提及的适用外部背景（如细胞系/组织、物种、基因型背景、体内/体外、处理条件等简短词组）；若原文未提及明确适用背景，输出空数组 `[]`，严禁猜测或填入分子自身状态。"
+            )
+            json_example = (
+                '[\n'
+                '          {"source": "标准实体A", "target": "标准实体B", "relation": "正作用/负作用/相关/包含", "evidence": "英文原文", "conditions": ["适用背景短语"]}\n'
+                '        ]'
+            )
+            fmt_rule_idx = "6"
+            if state_rel_rule:
+                state_rel_rule = state_rel_rule.replace("\n        6. ", "\n        7. ")
+        else:
+            cond_rule = ""
+            json_example = (
+                '[\n'
+                '          {"source": "标准实体A", "target": "标准实体B", "relation": "正作用/负作用/相关/包含", "evidence": "英文原文"}\n'
+                '        ]'
+            )
+            fmt_rule_idx = "5"
+
         prompt_s2 = f"""你是一个计算生物学专家。
         用户将提供一段【原始文献】和一份【确定的实体字典（含标准名称和别名）】。
         请提取出这些实体之间的相互作用。
@@ -446,11 +467,9 @@ class BioBrainAgent:
         4. 【极性判定原则】：
            - 遇到敲降/敲除/缺失/沉默等反向实验干预时，请依据结果反推原实体本身的真实作用方向，不要机械照抄“升高/降低”字面。
            - 若原文仅表述存在影响/调节/关联而未明说升降方向，只能标为 `"相关"`，严禁猜测 `"正作用"` 或 `"负作用"`。
-           - 若原文明确表示未发生作用或无显著效果，跳过不建边，严禁标为 `"负作用"`。
-        5. 只输出合法 JSON 数组格式。格式如下：
-        [
-          {{"source": "标准实体A", "target": "标准实体B", "relation": "正作用/负作用/相关/包含", "evidence": "英文原文"}}
-        ]{state_rel_rule}"""
+           - 若原文明确表示未发生作用或无显著效果，跳过不建边，严禁标为 `"负作用"`。{cond_rule}
+        {fmt_rule_idx}. 只输出合法 JSON 数组格式。格式如下：
+        {json_example}{state_rel_rule}"""
 
         # 日志埋点 3：记录实体关系抽取阶段启动
         print("   └─ 🔗 [Step 2/2] 正在抽取实体间的调控关系网...")
@@ -458,7 +477,32 @@ class BioBrainAgent:
 
         try:
             raw_relations = self._ask_llm(prompt_s2, relation_input)
-            return json.loads(self._clean_json_string(raw_relations))
+            parsed = json.loads(self._clean_json_string(raw_relations))
+            if enable_edge_conditions and isinstance(parsed, list):
+                for item in parsed:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_conds = item.get("conditions")
+                    if raw_conds is None:
+                        continue
+                    if isinstance(raw_conds, str):
+                        cand_list = [x.strip() for x in re.split(r'[;；|]', raw_conds) if x.strip()]
+                    elif isinstance(raw_conds, list):
+                        cand_list = [str(x).strip() for x in raw_conds if x is not None and str(x).strip()]
+                    else:
+                        cand_list = []
+                    deduped = []
+                    seen = set()
+                    for c in cand_list:
+                        cl = c.lower()
+                        if cl not in seen and cl not in ("none", "n/a", "null", "无", "未知"):
+                            seen.add(cl)
+                            deduped.append(c)
+                    if deduped:
+                        item["conditions"] = deduped
+                    else:
+                        item.pop("conditions", None)
+            return parsed
         except Exception as e:
             print(f"   ❌ [Step 2/2] 关系抽取阶段请求失败或超时: {e}")
             return []

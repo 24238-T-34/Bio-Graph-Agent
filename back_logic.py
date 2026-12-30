@@ -49,11 +49,33 @@ def is_mechanism_relation(rel_type: str) -> bool:
     return not is_symmetric_relation(rel_type)
 
 
+def normalize_conditions(raw_conditions) -> list:
+    """清洗并去重边实验条件元数据列表（兼容 list/str/None，保留首次出现的大小写）。"""
+    if not raw_conditions:
+        return []
+    if isinstance(raw_conditions, str):
+        items = [x.strip() for x in re.split(r'[;；|]', raw_conditions) if x.strip()]
+    elif isinstance(raw_conditions, list):
+        items = [str(x).strip() for x in raw_conditions if x is not None and str(x).strip()]
+    else:
+        return []
+    deduped = []
+    seen = set()
+    for c in items:
+        cl = c.lower()
+        if cl in ("none", "n/a", "null", "无", "未知") or cl in seen:
+            continue
+        seen.add(cl)
+        deduped.append(c)
+    return deduped
+
+
 def merge_relation_attributes(target_item: dict, incoming_item: dict) -> dict:
     """
     通用关系属性无损聚合合并：
     将 incoming_item 的权重热度 (weight)、原文证据 (evidence)、文献来源 (doc_source)、
-    文献哈希 (doc_hash) 与原因说明 (reason) 无损合并入 target_item。
+    文献哈希 (doc_hash)、原因说明 (reason)、实验条件 (conditions) 与假说标记 (is_hypothesis)
+    无损合并入 target_item。
     """
     if not isinstance(target_item, dict) or not isinstance(incoming_item, dict):
         return target_item
@@ -120,6 +142,24 @@ def merge_relation_attributes(target_item: dict, incoming_item: dict) -> dict:
     # 6. 捷径标记（任一为捷径则保留为捷径）
     if incoming_item.get("is_shortcut") is True or str(incoming_item.get("is_shortcut")).lower() == "true":
         target_item["is_shortcut"] = True
+
+    # 7. 实验条件列表去重合并（兼容旧边无 conditions 字段）
+    merged_conds = normalize_conditions(target_item.get("conditions"))
+    seen_conds = {c.lower() for c in merged_conds}
+    for c in normalize_conditions(incoming_item.get("conditions")):
+        if c.lower() not in seen_conds:
+            seen_conds.add(c.lower())
+            merged_conds.append(c)
+    if merged_conds:
+        target_item["conditions"] = merged_conds
+
+    # 8. 假说边标记：仅双方均为假说时才保留 True（真实文献边合并后自动晋升为事实边）
+    t_hypo = (target_item.get("is_hypothesis") is True) or (str(target_item.get("is_hypothesis")).lower() == "true")
+    i_hypo = (incoming_item.get("is_hypothesis") is True) or (str(incoming_item.get("is_hypothesis")).lower() == "true")
+    if t_hypo and i_hypo:
+        target_item["is_hypothesis"] = True
+    elif "is_hypothesis" in target_item:
+        target_item.pop("is_hypothesis", None)
 
     return target_item
 
@@ -224,61 +264,7 @@ def purify_mechanism_relations(relations: list) -> list:
                     mechanisms[0]
                 )
 
-                # 1. 权重热度转移
-                w_mech = matched_mech.get("weight", 1)
-                w_coarse = c_rel.get("weight", 1)
-                try:
-                    w_mech = float(w_mech) if "." in str(w_mech) else int(w_mech)
-                    w_coarse = float(w_coarse) if "." in str(w_coarse) else int(w_coarse)
-                    matched_mech["weight"] = w_mech + w_coarse
-                except Exception:
-                    pass
-
-                # 2. 证据原文无损拼接与去重
-                old_ev = str(matched_mech.get("evidence", "")).strip()
-                new_ev = str(c_rel.get("evidence", "")).strip()
-                if new_ev and new_ev != "无":
-                    if not old_ev or old_ev == "无":
-                        matched_mech["evidence"] = new_ev
-                    elif new_ev not in old_ev:
-                        matched_mech["evidence"] = f"{old_ev}\n---\n{new_ev}"
-
-                # 3. 文献来源去重合并
-                old_doc = str(matched_mech.get("doc_source", "")).strip()
-                new_doc = str(c_rel.get("doc_source", "")).strip()
-                if new_doc and new_doc != "未知文献":
-                    if not old_doc or old_doc == "未知文献":
-                        matched_mech["doc_source"] = new_doc
-                    else:
-                        docs_exist = [d.strip() for d in old_doc.split("|") if d.strip()]
-                        docs_new = [d.strip() for d in new_doc.split("|") if d.strip()]
-                        for d in docs_new:
-                            if d not in docs_exist:
-                                docs_exist.append(d)
-                        matched_mech["doc_source"] = " | ".join(docs_exist)
-
-                # 4. 文献哈希去重合并
-                old_hash = str(matched_mech.get("doc_hash", "")).strip()
-                new_hash = str(c_rel.get("doc_hash", "")).strip()
-                if new_hash:
-                    if not old_hash:
-                        matched_mech["doc_hash"] = new_hash
-                    else:
-                        hashes_exist = [h.strip() for h in old_hash.split("|") if h.strip()]
-                        hashes_new = [h.strip() for h in new_hash.split("|") if h.strip()]
-                        for h in hashes_new:
-                            if h not in hashes_exist:
-                                hashes_exist.append(h)
-                        matched_mech["doc_hash"] = " | ".join(hashes_exist)
-
-                # 5. 原因说明去重合并
-                old_reason = str(matched_mech.get("reason", "")).strip()
-                new_reason = str(c_rel.get("reason", "")).strip()
-                if new_reason:
-                    if not old_reason:
-                        matched_mech["reason"] = new_reason
-                    elif new_reason not in old_reason:
-                        matched_mech["reason"] = f"{old_reason} | {new_reason}"
+                merge_relation_attributes(matched_mech, c_rel)
 
             # 仅保留吸收了粗糙证据的机制关系，粗糙相关关系被剔除
             purified_relations.extend(mechanisms)
@@ -865,7 +851,7 @@ class BioGraphPipeline:
 
         return ents, valid_relations
 
-    def run(self, pdf_path, start_page=0, end_page=None, is_summary_only=False,use_reflection=True,source_name="未知文献",entity_lang="关闭 (保持原文语言)",output_lang="zh",progress_callback=None,concurrency=4,vision_strategy="off",vision_keyword="",vision_model=None,enable_relation_grounding=True,enable_abstract_entities=False,enable_concept_synthesis=False,enable_state_splitting=False,enable_post_reflection=False):
+    def run(self, pdf_path, start_page=0, end_page=None, is_summary_only=False,use_reflection=True,source_name="未知文献",entity_lang="关闭 (保持原文语言)",output_lang="zh",progress_callback=None,concurrency=4,vision_strategy="off",vision_keyword="",vision_model=None,enable_relation_grounding=True,enable_abstract_entities=False,enable_concept_synthesis=False,enable_state_splitting=False,enable_post_reflection=False,enable_edge_conditions=True):
         """执行单篇 PDF 文献的全流程解析，返回抽取并规范化后的全局实体与关系列表。"""
         print("🚀 [Pipeline] 启动全自动化生物知识图谱构建系统...")
 
@@ -1061,7 +1047,10 @@ class BioGraphPipeline:
                 rels = []
                 if ents:
                     rels = self.agent.extract_relations(
-                        chunk_text, ents, enable_state_splitting=enable_state_splitting
+                        chunk_text,
+                        ents,
+                        enable_state_splitting=enable_state_splitting,
+                        enable_edge_conditions=enable_edge_conditions
                     )
                     if not isinstance(rels, list):
                         rels = []
