@@ -916,12 +916,18 @@ class BioBrainAgent:
         if not entities or not relations:
             return []
         lang_str = "中文" if "zh" in output_lang else "English"
-        split_hint_block = ""
+        split_rule_line = ""
+        split_example_line = ""
+        split_enum_extra = ""
+        split_keys_extra = ""
         if split_candidates:
-            split_hint_block = (
-                f"\n        💡【本地预筛的潜在多态/冲突候选节点（请优先审视是否确实需要 SPLIT_STATE，勿盲拆）】: "
-                f"{json.dumps(list(split_candidates), ensure_ascii=False)}\n"
+            split_rule_line = (
+                f"\n        8. 【受控状态拆分 (SPLIT_STATE)】：若候选节点 {json.dumps(list(split_candidates), ensure_ascii=False)} 中确有因**内在修饰位点、突变体、聚集/剪切形态或亚细胞区室定位**导致效应分化/相反的节点，可建议拆出独立 `母节点 [状态]` 子节点（保留原母节点名不变，自动补齐 `包含` 边并重定向对应边）；若差异纯属边上 `conditions`（如细胞系/模型）等外生背景则无需拆分。"
             )
+            split_example_line = ',\n          {{"action": "SPLIT_STATE", "parent_node": "原母节点名称", "splits": [{{"standard_name": "原母节点名称 [简短状态]", "aliases": [], "edges": [{{"source": "原边source", "target": "原边target", "relation": "原边relation"}}]}}], "reason": "说明"}}'
+            split_enum_extra = ", SPLIT_STATE"
+            split_keys_extra = ", 'parent_node', 'splits', 'standard_name', 'aliases', 'edges'"
+
         prompt = f"""你是一个顶级的生物医药知识图谱架构师。
         我将提供一份当前图谱的【实体列表】和【关系连线列表】（包含起点、终点、关系类型和原文证据）。
         请你根据原文证据进行“图谱洗树（Graph Pruning & Merging）”，并返回结构化的 JSON 操作指令。
@@ -933,8 +939,7 @@ class BioBrainAgent:
         4. 【破除循环包含 (RESOLVE_CYCLE)】：当图中发现两个节点之间存在互为从属的双向矛盾包含连线时（即 A 包含 B 且 B 包含 A 均为“包含”关系），请根据生物学常识判定上位父节点（宏观/整体/分类父类）与下位子节点（微观/部分/亚基/分类子类），指令破除循环包含矛盾。系统将确立规范的父到子单向层级，并将反向包含线的证据、出处和热度无损合并入正向连线中。
         5. 【粗糙关系机制提纯 (PURIFY)】：节点 A 与 B 之间如果已经建立了具体的生物调控机制（如“正作用”、“负作用”或“包含”），伴随并存的粗糙笼统“相关”连线属于低信息量冗余，请指令将其【提纯合并 (PURIFY)】（将其证据和热度无损并入具体的机制连线中，消除粗糙冗余线）。
         6. 【彻底删除越级分类 (REMOVE)】：仅用于存在三级以上多级嵌套时的越级分类冗余连线（如 尿路感染包含膀胱炎，膀胱炎包含急性膀胱炎，删除急性膀胱炎与尿路感染之间的越级连线），指令将其彻底删除。
-        7. 【标记机制捷径边 (DOWNGRADE)】：针对“机制推导”产生的表象捷径边（A->B且B->C，导致的A->C），将其标记为捷径边进行视觉降级。
-        8. 【受控状态拆分 (SPLIT_STATE)】：仅当同一母节点因**内在修饰位点、突变体、聚集/剪切形态或亚细胞区室定位**差异而在不同连线中混杂了不同/相反效应时，才建议拆出独立 `母节点 [状态]` 子节点（保留原母节点名不变，系统自动补齐 `包含` 边并重定向对应边）。⚠️ **若极性差异纯属细胞系/体外模型等外生实验条件（如边上 `conditions` 已区分），绝不要拆节点！**{split_hint_block}
+        7. 【标记机制捷径边 (DOWNGRADE)】：针对“机制推导”产生的表象捷径边（A->B且B->C，导致的A->C），将其标记为捷径边进行视觉降级。{split_rule_line}
 
         请严格只输出一个合法的 JSON 数组，格式如下（可返回多条指令）：
         [
@@ -944,26 +949,48 @@ class BioBrainAgent:
           {{"action": "RESOLVE_CYCLE", "parent": "上位父节点", "child": "下位子节点", "reason": "破除循环包含矛盾，确立单向层级并无损合并反向证据"}},
           {{"action": "PURIFY", "source": "起点名称", "target": "终点名称", "relation": "相关", "target_relation": "正作用/负作用/包含", "reason": "已被明确机制覆盖，提纯合并证据、出处与权重"}},
           {{"action": "REMOVE", "source": "起点名称", "target": "终点名称", "relation": "关系词", "reason": "越级分类冗余，需彻底删除"}},
-          {{"action": "DOWNGRADE", "source": "起点名称", "target": "终点名称", "relation": "关系词", "reason": "机制捷径降级"}},
-          {{"action": "SPLIT_STATE", "parent_node": "原母节点名称", "splits": [{{"standard_name": "原母节点名称 [简短状态]", "aliases": [], "edges": [{{"source": "原边source", "target": "原边target", "relation": "原边relation"}}]}}], "reason": "说明为何需按内在状态/区室拆分"}}
+          {{"action": "DOWNGRADE", "source": "起点名称", "target": "终点名称", "relation": "关系词", "reason": "机制捷径降级"}}{split_example_line}
         ]
         🚨 【强制输出语言与字段隔离指令】：
-        1. 🚨 【键名与枚举冻结】：你必须严格保持 JSON 的所有键名（如 'action', 'reason', 'parent_node', 'splits', 'standard_name', 'aliases', 'edges'）为英文！同时，'action' 字段的值必须【严格保持】为模板中指定的英文大写枚举值（MERGE, HIERARCHY, FOLD_SYMMETRIC, RESOLVE_CYCLE, PURIFY, REMOVE, DOWNGRADE, SPLIT_STATE），绝对不允许翻译或改成其他词！
+        1. 🚨 【键名与枚举冻结】：你必须严格保持 JSON 的所有键名（如 'action', 'reason'{split_keys_extra}）为英文！同时，'action' 字段的值必须【严格保持】为模板中指定的英文大写枚举值（MERGE, HIERARCHY, FOLD_SYMMETRIC, RESOLVE_CYCLE, PURIFY, REMOVE, DOWNGRADE{split_enum_extra}），绝对不允许翻译或改成其他词！
         2. 🚨 【节点名称原样对齐】：JSON 中涉及的所有实体/节点名称（如 'target_node', 'nodes_to_remove', 'parent', 'child', 'parent_node', 'source', 'target' 等字段的值），必须与我提供给你的输入列表中的名称【完全保持一模一样，原样返回】，绝对不允许翻译或改变字面！
         3. 🌐 【唯一允许翻译的字段】：【只有】'reason'（解释/说明）字段的内容，需要根据当前要求，严格使用【{lang_str}】来编写和表达。
         绝对不要输出任何其他解释文字！
         """
 
-        # 将当前的图谱数据喂给大模型
-        graph_data = f"【实体列表】:\n{json.dumps(entities, ensure_ascii=False)}\n\n【关系列表】:\n{json.dumps(relations, ensure_ascii=False)}"
+        # 瘦身输入载荷：剥离 doc_hash / doc_source / reason 等诊断无关噪音并适度截断超长证据
+        slim_entities = [
+            {"standard_name": e.get("standard_name"), "aliases": e.get("aliases", [])}
+            for e in entities if isinstance(e, dict) and e.get("standard_name")
+        ]
+        slim_relations = []
+        for r in relations:
+            if not isinstance(r, dict):
+                continue
+            item = {
+                "source": r.get("source"),
+                "target": r.get("target"),
+                "relation": r.get("relation"),
+                "evidence": str(r.get("evidence", ""))[:220],
+            }
+            if r.get("conditions"):
+                item["conditions"] = r["conditions"]
+            slim_relations.append(item)
 
+        graph_data = f"【实体列表】:\n{json.dumps(slim_entities, ensure_ascii=False)}\n\n【关系列表】:\n{json.dumps(slim_relations, ensure_ascii=False)}"
+
+        raw_response = ""
         try:
-            print("   └─ 🤖 [AI Cleaner] 正在进行图谱全局深度诊断...")
+            print(f"   └─ 🤖 [AI Cleaner] 正在进行图谱全局深度诊断 (实体={len(slim_entities)}, 关系={len(slim_relations)}, 字符={len(graph_data)})...")
             raw_response = self._ask_llm(prompt, graph_data)
-            clean_json = self._clean_json_string(raw_response)
-            return json.loads(clean_json)
+            parsed = self._parse_json_object(raw_response)
+            if isinstance(parsed, list):
+                print(f"   └─ ✅ [AI Cleaner] 诊断返回 {len(parsed)} 条建议。")
+                return parsed
+            print(f"   ⚠️ [AI Cleaner] 诊断未返回 JSON 数组，原始片段: {str(raw_response)[:240]}")
+            return []
         except Exception as e:
-            print(f"   ❌ [AI Cleaner] 诊断失败: {e}")
+            print(f"   ❌ [AI Cleaner] 诊断失败: {e} | 原始片段: {str(raw_response)[:240]}")
             return []
 
     def generate_pubmed_query(self, nodes_info, context_relations=None):
