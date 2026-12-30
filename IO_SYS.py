@@ -468,12 +468,21 @@ class GraphVisualizer:
                 "doc_source": ent.get("doc_source", "未知文献")
             }
 
-        # 2. 赋权引擎 Phase 0：统计基础节点热度 (基于边 weight 累加)
+        # 2. 赋权引擎 Phase 0：统计基础节点热度 (跳过自环与隐藏捷径边，确保热度与可见边一致)
         base_heat = Counter()
+        safe_show = (str(show_shortcuts).lower() == "true") or (show_shortcuts is True)
         for item in global_relations:
+            s_node = item.get("source")
+            t_node = item.get("target")
+            if not s_node or not t_node or s_node == t_node:
+                continue
+            raw_shortcut = item.get("is_shortcut", False)
+            is_shortcut = (str(raw_shortcut).lower() == "true") or (raw_shortcut is True)
+            if is_shortcut and not safe_show:
+                continue
             weight = item.get("weight", 1)
-            base_heat[item.get("source")] += weight
-            base_heat[item.get("target")] += weight
+            base_heat[s_node] += weight
+            base_heat[t_node] += weight
 
         final_heat = Counter(base_heat)  # 创建热度快照字典用于后续叠加赋权
 
