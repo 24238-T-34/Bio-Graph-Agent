@@ -11,7 +11,8 @@ from back_logic import (
     consolidate_homogeneous_relations, purify_mechanism_relations,
     merge_coarse_relation_into_target, is_mechanism_relation,
     merge_hierarchy_relation, fold_symmetric_relations,
-    ensure_state_hierarchy_relations
+    ensure_state_hierarchy_relations,
+    detect_split_state_candidates, execute_split_state
 )
 from IO_SYS import (
     extract_paper_title_and_pmid, sanitize_paper_filename,
@@ -1636,6 +1637,25 @@ UI_TEXT = {
     "warn_rename_failed": {"zh": "⚠️ 文献【{fname}】未能成功识别出标题（{reason}），已保留原文件名。", "en": "⚠️ Failed to identify title for [{fname}] ({reason}), kept original name."},
     "err_file_not_found": {"zh": "未在本地文件库中找到物理文件", "en": "Physical file not found in local vault"},
     "err_title_unrecognized": {"zh": "所有识别策略（PubMed检索、大模型快提与审校）均未成功识别出真实学术标题", "en": "All strategies (PubMed search, fast extraction, LLM review) failed to identify academic title"},
+    # 独立模块：受控分子状态拆分 (State Splitting)
+    "state_split_title": {"zh": "🧬 受控分子状态拆分 (State Splitting)", "en": "🧬 Controlled Molecular State Splitting"},
+    "state_split_info": {
+        "zh": "💡 独立于智能洗树运行：仅针对存在极性冲突或证据横跨多种修饰/定位/形态的候选节点，按 `母节点 [状态]` 方案拆出独立子节点并无损转移对应连线（自动补齐 `[包含]` 边）。纯实验背景差异（如细胞系/模型）不会触发拆分。",
+        "en": "💡 Runs independently from Smart Pruning: targets nodes with polarity conflicts or multi-state evidence, proposing `Parent [state]` child nodes with lossless edge transfer and auto-linked `[Contain]` edges. Extrinsic contexts (e.g. cell lines/models) are not split."
+    },
+    "lbl_split_candidates": {"zh": "待审查候选节点（已自动预选高疑似节点，可自由增删）", "en": "Candidate Nodes to Review (auto-preselected, editable)"},
+    "btn_scan_state_splits": {"zh": "🔍 扫描需拆分的状态节点", "en": "🔍 Scan Nodes for State Splitting"},
+    "msg_scanning_state_splits": {"zh": "🧬 正在独立审查候选节点的修饰/定位/形态差异与相关证据...", "en": "🧬 Reviewing candidate nodes for PTM/localization/form differences..."},
+    "warn_no_split_candidates": {"zh": "⚠️ 请至少选择一个待审查的候选节点。", "en": "⚠️ Please select at least one candidate node to review."},
+    "toast_state_split_scan_done": {"zh": "✅ 状态拆分扫描完成，发现 {count} 条建议", "en": "✅ State split scan finished: {count} suggestion(s) found"},
+    "info_no_state_splits_found": {"zh": "ℹ️ 本次扫描未发现需要按内在分子状态拆分的节点。", "en": "ℹ️ No nodes requiring intrinsic molecular state splitting were found."},
+    "state_split_review_title": {"zh": "#### 📋 待确认拆分方案（默认不勾选，请人工核对边转移预览）", "en": "#### 📋 Proposed State Splits (unchecked by default; verify edge transfers)"},
+    "btn_confirm_state_splits": {"zh": "🧬 确认执行选中的拆分", "en": "🧬 Confirm Selected Splits"},
+    "btn_cancel_state_splits": {"zh": "清空拆分建议", "en": "Clear Split Suggestions"},
+    "toast_state_split_exec_done": {"zh": "✅ 状态拆分完成：新建 {nodes} 个状态节点，重定向 {edges} 条连线", "en": "✅ State split done: created {nodes} node(s), redirected {edges} edge(s)"},
+    "warn_state_split_noop": {"zh": "⚠️ 选中方案未能匹配到可转移的真实连线，请查看终端日志排查。", "en": "⚠️ Selected split(s) matched no transferable edges; check terminal logs."},
+    "lbl_split_preview_item": {"zh": "拟转移 {edge_count} 条连线", "en": "{edge_count} edge(s) to redirect"},
+    "warn_no_split_selected": {"zh": "⚠️ 请至少勾选一条拆分方案再确认执行。", "en": "⚠️ Please check at least one split proposal to execute."},
     # 智能拓展 (Smart Expansion) 模块
     "expansion_info": {"zh": "💡 选中图谱中的关键节点，系统将自动在 {db} 中检索前沿文献，并由 AI 提取摘要知识，自动将其延伸至当前图谱。",
                        "en": "💡 Select key nodes, the system will automatically search {db} for cutting-edge papers. AI will extract abstract knowledge and extend the current graph."},
@@ -5860,6 +5880,144 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                         st.rerun()
                     elif skipped_list or failed_list:
                         st.rerun()
+
+        # 子模块：独立受控分子状态拆分（与智能洗树解耦）
+        st.markdown("---")
+        st.subheader(t("state_split_title"))
+        st.info(t("state_split_info"))
+
+        from LLM_SYS import BioBrainAgent as _SplitAgentRef
+        all_plain_nodes = sorted({
+            str(e.get("standard_name", "")).strip()
+            for e in st.session_state.master_entities
+            if isinstance(e, dict)
+            and str(e.get("standard_name", "")).strip()
+            and not _SplitAgentRef.parse_entity_state_suffix(str(e.get("standard_name", "")).strip())[1]
+        })
+        auto_split_cands = [
+            c for c in detect_split_state_candidates(
+                st.session_state.master_entities,
+                st.session_state.master_relations
+            ) if c in all_plain_nodes
+        ]
+        if "sel_split_candidates" in st.session_state:
+            st.session_state["sel_split_candidates"] = [
+                c for c in st.session_state["sel_split_candidates"] if c in all_plain_nodes
+            ]
+        else:
+            st.session_state["sel_split_candidates"] = list(auto_split_cands)
+
+        selected_split_cands = st.multiselect(
+            t("lbl_split_candidates"),
+            options=all_plain_nodes,
+            key="sel_split_candidates"
+        )
+
+        if st.button(t("btn_scan_state_splits"), type="primary", use_container_width=True, key="btn_scan_state_splits"):
+            current_api_key = api_key.strip()
+            if not is_local and not current_api_key:
+                st.error(t("err_missing_api_key"))
+            elif not selected_split_cands:
+                st.warning(t("warn_no_split_candidates"))
+            else:
+                with st.spinner(t("msg_scanning_state_splits")):
+                    from LLM_SYS import BioBrainAgent
+                    agent_key = current_api_key if current_api_key else "ollama"
+                    split_agent = BioBrainAgent(api_key=agent_key, model=selected_model_id, base_url=base_url)
+                    split_suggestions = split_agent.diagnose_state_splits(
+                        st.session_state.master_entities,
+                        st.session_state.master_relations,
+                        candidate_nodes=selected_split_cands,
+                        output_lang=st.session_state.get("ui_language", "zh")
+                    )
+                    st.session_state.state_split_suggestions = split_suggestions
+                    st.session_state.state_split_scanned = True
+                    st.toast(t("toast_state_split_scan_done").format(count=len(split_suggestions)), icon="🧬")
+                    st.rerun()
+
+        if st.session_state.get("state_split_suggestions"):
+            st.markdown(t("state_split_review_title"))
+            with st.form("state_split_review_form"):
+                chosen_splits = []
+                for idx, sug in enumerate(st.session_state.state_split_suggestions):
+                    p_node = str(sug.get("parent_node", "")).strip()
+                    splits = sug.get("splits", []) or []
+                    reason = sug.get("reason", t("no_reason"))
+                    valid_child_items = [
+                        sp for sp in splits
+                        if isinstance(sp, dict) and str(sp.get("standard_name", "")).strip()
+                    ]
+                    if not p_node or not valid_child_items:
+                        continue
+                    child_names = [str(sp.get("standard_name", "")).strip() for sp in valid_child_items]
+                    total_edges = sum(len(sp.get("edges", []) or []) for sp in valid_child_items)
+                    chk_label = f"🧬 **`{p_node}`** ➔ {', '.join(f'`{c}`' for c in child_names)}（{t('lbl_split_preview_item').format(edge_count=total_edges)}）| {reason}"
+                    if st.checkbox(chk_label, value=False, key=f"chk_state_split_{idx}"):
+                        chosen_splits.append(sug)
+                    preview_lines = []
+                    for sp in valid_child_items:
+                        cn = str(sp.get("standard_name", "")).strip()
+                        for ed in sp.get("edges", []) or []:
+                            if isinstance(ed, dict):
+                                preview_lines.append(
+                                    f"- `{ed.get('source', '')} ─[{ed.get('relation', '')}]▶ {ed.get('target', '')}` ➔ **`{cn}`**"
+                                )
+                    if preview_lines:
+                        st.caption("\n".join(preview_lines))
+
+                col_sp_y, col_sp_n = st.columns(2)
+                with col_sp_y:
+                    confirm_split_btn = st.form_submit_button(t("btn_confirm_state_splits"), type="primary", use_container_width=True)
+                with col_sp_n:
+                    cancel_split_btn = st.form_submit_button(t("btn_cancel_state_splits"), use_container_width=True)
+
+                if confirm_split_btn:
+                    if not chosen_splits:
+                        st.warning(t("warn_no_split_selected"))
+                    else:
+                        before_ents = {
+                            str(e.get("standard_name", "")).strip()
+                            for e in st.session_state.master_entities if isinstance(e, dict)
+                        }
+                        total_moved = 0
+                        for act in chosen_splits:
+                            prev_rels = [
+                                (str(r.get("source", "")), str(r.get("target", "")), str(r.get("relation", "")))
+                                for r in st.session_state.master_relations if isinstance(r, dict)
+                            ]
+                            st.session_state.master_entities, st.session_state.master_relations = execute_split_state(
+                                st.session_state.master_entities,
+                                st.session_state.master_relations,
+                                parent_node=act.get("parent_node", ""),
+                                splits=act.get("splits", []),
+                                reason=act.get("reason", "")
+                            )
+                            cur_rels = [
+                                (str(r.get("source", "")), str(r.get("target", "")), str(r.get("relation", "")))
+                                for r in st.session_state.master_relations if isinstance(r, dict)
+                            ]
+                            total_moved += max(0, len(set(prev_rels) - set(cur_rels)))
+                        after_ents = {
+                            str(e.get("standard_name", "")).strip()
+                            for e in st.session_state.master_entities if isinstance(e, dict)
+                        }
+                        created_n = len(after_ents - before_ents)
+                        st.session_state.state_split_suggestions = []
+                        st.session_state.state_split_scanned = False
+                        if "sel_split_candidates" in st.session_state:
+                            del st.session_state["sel_split_candidates"]
+                        if created_n == 0 and total_moved == 0:
+                            st.toast(t("warn_state_split_noop"), icon="⚠️")
+                        else:
+                            st.toast(t("toast_state_split_exec_done").format(nodes=created_n, edges=total_moved), icon="🧬")
+                            redraw_and_update()
+                        st.rerun()
+                elif cancel_split_btn:
+                    st.session_state.state_split_suggestions = []
+                    st.session_state.state_split_scanned = False
+                    st.rerun()
+        elif st.session_state.get("state_split_scanned"):
+            st.caption(t("info_no_state_splits_found"))
 
     # 模块二：智能拓展 (Smart Expansion)
     elif ai_nav == "ai_nav_expansion":

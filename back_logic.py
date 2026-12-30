@@ -551,6 +551,283 @@ def ensure_state_hierarchy_relations(entities: list, relations: list):
     return entities, updated_relations
 
 
+def detect_split_state_candidates(entities: list, relations: list, max_candidates: int = 10) -> list:
+    """
+    0-Token 冲突驱动候选节点预筛：
+    找出尚未带 [state] 尾缀、但存在以下任一迹象的母节点，供受控分子状态拆分模块诊断：
+    1) 同一有向节点对间同时存在 '正作用' 与 '负作用' 冲突；
+    2) 非 '包含' 关系的关联证据文本横跨 ≥2 类修饰/定位/形态分化关键词。
+    """
+    if not entities or not relations:
+        return []
+
+    ent_names = {
+        str(e.get("standard_name", "")).strip()
+        for e in entities if isinstance(e, dict) and str(e.get("standard_name", "")).strip()
+    }
+    plain_names = {
+        nm for nm in ent_names
+        if not BioBrainAgent.parse_entity_state_suffix(nm)[1]
+    }
+    if not plain_names:
+        return []
+
+    pair_pols = collections.defaultdict(set)
+    ev_by_node = collections.defaultdict(list)
+    for rel in relations:
+        if not isinstance(rel, dict):
+            continue
+        s = str(rel.get("source", "")).strip()
+        t = str(rel.get("target", "")).strip()
+        r = str(rel.get("relation", "")).strip()
+        ev = str(rel.get("evidence", "")).strip()
+        if not s or not t or s == t:
+            continue
+        if r in ("正作用", "负作用"):
+            pair_pols[(s, t)].add(r)
+        if ev and ev not in ("无", "AI 智能逻辑推导") and r != "包含":
+            if s in plain_names:
+                ev_by_node[s].append(ev)
+            if t in plain_names:
+                ev_by_node[t].append(ev)
+
+    scores = collections.Counter()
+    for (s, t), pols in pair_pols.items():
+        if len(pols) > 1:
+            if s in plain_names:
+                scores[s] += 3
+            if t in plain_names:
+                scores[t] += 3
+
+    clue_groups = [
+        r'\b(?:nuclear|nucleus|nuclei)\b|核内|入核|细胞核',
+        r'\b(?:cytoplasm\w*|cytosol\w*)\b|胞质|细胞质',
+        r'\b(?:soma|cell body)\b|胞体',
+        r'\b(?:neurit\w*|axon\w*|dendrit\w*)\b|神经突|轴突|树突',
+        r'\b(?:plasma[\s-]membrane|membrane[\s-]bound)\b|质膜|膜结合',
+        r'\b(?:extracellular|secreted|conditioned media)\b|胞外|分泌',
+        r'\b(?:phospho\w*|p-[A-Z][a-z]{2}\d+|Ser\d+|Thr\d+|Tyr\d+)\b|磷酸化',
+        r'\b(?:acetyl\w*|ubiquitin\w*|methyl\w*|palmitoyl\w*|neddylat\w*)\b|乙酰化|泛素化|甲基化|棕榈酰化',
+        r'\b(?:wild[\s-]type|WT)\b|野生型',
+        r'\b(?:mutant|mutation|mut)\b|突变型|突变体',
+        r'\b(?:monomer\w*)\b|单体',
+        r'\b(?:oligomer\w*|fibril\w*|aggregate\w*)\b|寡聚体|原纤维|聚集体',
+        r'\b(?:N[\s-]terminal|N[\s-]term)\b|N端',
+        r'\b(?:C[\s-]terminal|C[\s-]term)\b|C端',
+    ]
+    compiled_clues = [re.compile(pat, re.IGNORECASE) for pat in clue_groups]
+
+    for nm, evs in ev_by_node.items():
+        blob = " ".join(evs)
+        hits = sum(1 for pat in compiled_clues if pat.search(blob))
+        if hits >= 2:
+            scores[nm] += hits
+
+    return [nm for nm, _ in scores.most_common(max_candidates)]
+
+
+def execute_split_state(entities: list, relations: list, parent_node: str, splits: list, reason: str = ""):
+    """
+    原子执行受控分子状态拆分操作：
+    - 严格保留母节点原名不变；
+    - 新增或复用各独立子状态节点 `splits[i].standard_name` 并自动补齐 `母节点 ─[包含]▶ 子状态节点`；
+    - 按 `splits[i].edges` 将匹配边的母节点端点无损重定向至对应子状态节点（保留全部 evidence/conditions/doc_source/weight）；
+    - 支持容错匹配（忽略大小写、子状态名回映射、常见关系词归一及唯一 `(s, t)` 回退），并输出明确日志避免静默空转；
+    - 未被任何子状态认领的其余母节点边原样保留，绝不丢边。
+    """
+    import copy
+
+    raw_parent = str(parent_node or "").strip()
+    if not raw_parent or not splits or not isinstance(splits, list):
+        print(f"   ⚠️ [STATE SPLIT] 参数无效，跳过拆分: parent_node={parent_node!r}")
+        return entities, relations
+
+    ent_map = {
+        str(e.get("standard_name", "")).strip(): e
+        for e in entities if isinstance(e, dict) and str(e.get("standard_name", "")).strip()
+    }
+    ent_lower_map = {k.lower(): k for k in ent_map}
+    p_name = raw_parent if raw_parent in ent_map else ent_lower_map.get(raw_parent.lower(), "")
+    parent_ent = ent_map.get(p_name) if p_name else None
+    if not parent_ent:
+        print(f"   ⚠️ [STATE SPLIT] 未找到母节点 '{raw_parent}'，跳过拆分")
+        return entities, relations
+
+    parent_doc = str(parent_ent.get("doc_source", "AI 智能拆分")).strip() or "AI 智能拆分"
+    updated_entities = list(entities)
+    updated_relations = list(relations or [])
+    p_lower = p_name.lower()
+
+    def _norm_rel_label(rel_str: str) -> str:
+        val = str(rel_str or "").strip()
+        if val in ("正作用", "负作用", "相关", "包含"):
+            return val
+        vl = val.lower()
+        if any(k in vl for k in ("负作用", "抑制", "负调控", "降低", "减少", "negative", "inhibit", "suppress", "downreg")):
+            return "负作用"
+        if any(k in vl for k in ("正作用", "促进", "激活", "正调控", "升高", "增加", "positive", "activat", "promot", "upreg")):
+            return "正作用"
+        if any(k in vl for k in ("包含", "组成", "属于", "contain", "includ", "part of")):
+            return "包含"
+        if any(k in vl for k in ("相关", "关联", "associat", "correlat", "related")):
+            return "相关"
+        return val
+
+    incident_indices = []
+    incident_by_pair = collections.defaultdict(list)
+    for idx, rel in enumerate(updated_relations):
+        if not isinstance(rel, dict):
+            continue
+        s = str(rel.get("source", "")).strip()
+        t = str(rel.get("target", "")).strip()
+        r = str(rel.get("relation", "")).strip()
+        if s.lower() == p_lower or t.lower() == p_lower:
+            incident_indices.append(idx)
+            incident_by_pair[(s.lower(), t.lower())].append((idx, r))
+
+    def _resolve_claimed_edge_indices(ed_dict, child_names_lower):
+        es = str(ed_dict.get("source", "")).strip()
+        et = str(ed_dict.get("target", "")).strip()
+        er_raw = str(ed_dict.get("relation", "")).strip()
+        if not es or not et:
+            return []
+
+        es_l, et_l = es.lower(), et.lower()
+        if es_l in child_names_lower:
+            es_l = p_lower
+        if et_l in child_names_lower:
+            et_l = p_lower
+        if es_l != p_lower and et_l != p_lower:
+            return []
+
+        pair_cands = incident_by_pair.get((es_l, et_l), [])
+        if not pair_cands:
+            return []
+
+        exact = [idx for idx, r in pair_cands if r == er_raw]
+        if exact:
+            return exact
+
+        er_norm = _norm_rel_label(er_raw)
+        if er_norm:
+            norm_hits = [idx for idx, r in pair_cands if _norm_rel_label(r) == er_norm]
+            if norm_hits:
+                return norm_hits
+
+        if len(pair_cands) == 1:
+            return [pair_cands[0][0]]
+
+        return []
+
+    valid_splits = []
+    for sp in splits:
+        if not isinstance(sp, dict):
+            continue
+        raw_name = str(sp.get("standard_name", "")).strip()
+        if not raw_name or raw_name.lower() == p_lower:
+            continue
+        sanitized = BioBrainAgent._sanitize_entity_dict([{"standard_name": raw_name, "aliases": sp.get("aliases", [])}])
+        if not sanitized:
+            continue
+        c_name = sanitized[0]["standard_name"]
+        c_aliases = sanitized[0]["aliases"]
+        if c_name.lower() == p_lower:
+            continue
+
+        child_names_lower = {raw_name.lower(), c_name.lower()}
+        matched_indices = set()
+        unmatched_specs = []
+        for ed in sp.get("edges", []) or []:
+            if not isinstance(ed, dict):
+                continue
+            hits = _resolve_claimed_edge_indices(ed, child_names_lower)
+            if hits:
+                matched_indices.update(hits)
+            else:
+                unmatched_specs.append(ed)
+
+        if unmatched_specs:
+            print(
+                f"   ⚠️ [STATE SPLIT] 子节点 '{c_name}' 有 {len(unmatched_specs)} 条认领边未能匹配母节点 '{p_name}' 的现有边: "
+                f"{unmatched_specs}"
+            )
+
+        if not matched_indices:
+            print(f"   ⚠️ [STATE SPLIT] 子节点 '{c_name}' 匹配到 0 条真实边，跳过创建以避免产生空节点")
+            continue
+        valid_splits.append((c_name, c_aliases, matched_indices))
+
+    if not valid_splits:
+        print(
+            f"   ⚠️ [STATE SPLIT] 母节点 '{p_name}' 的所有拆分项均未匹配到现有边（共 {len(incident_indices)} 条相连边），未执行改动"
+        )
+        return entities, relations
+
+    created_children = []
+    for c_name, c_aliases, _ in valid_splits:
+        if c_name not in ent_map:
+            new_ent = {
+                "standard_name": c_name,
+                "aliases": [a for a in c_aliases if a.lower() != c_name.lower()],
+                "doc_source": parent_doc
+            }
+            updated_entities.append(new_ent)
+            ent_map[c_name] = new_ent
+            created_children.append(c_name)
+        else:
+            ex_aliases = ent_map[c_name].setdefault("aliases", [])
+            for a in c_aliases:
+                if a not in ex_aliases and a.lower() != c_name.lower():
+                    ex_aliases.append(a)
+
+    final_rels = []
+    moved_count = 0
+    kept_parent_count = 0
+    for idx, rel in enumerate(updated_relations):
+        if not isinstance(rel, dict):
+            continue
+        s = str(rel.get("source", "")).strip()
+        t = str(rel.get("target", "")).strip()
+        if s.lower() != p_lower and t.lower() != p_lower:
+            final_rels.append(rel)
+            continue
+
+        targets = []
+        for c_name, _, matched_set in valid_splits:
+            if idx in matched_set and c_name not in targets:
+                targets.append(c_name)
+
+        if not targets:
+            final_rels.append(rel)
+            kept_parent_count += 1
+        else:
+            moved_count += 1
+            for c_name in targets:
+                cloned = copy.deepcopy(rel)
+                if s.lower() == p_lower:
+                    cloned["source"] = c_name
+                if t.lower() == p_lower:
+                    cloned["target"] = c_name
+                if cloned.get("source") != cloned.get("target"):
+                    final_rels.append(cloned)
+
+    split_reason = str(reason or "").strip() or "受控分子状态拆分"
+    for c_name, _, _ in valid_splits:
+        already = any(
+            rr.get("source") == p_name and rr.get("target") == c_name and rr.get("relation") == "包含"
+            for rr in final_rels if isinstance(rr, dict)
+        )
+        if not already:
+            final_rels = merge_hierarchy_relation(final_rels, parent=p_name, child=c_name, reason=split_reason)
+
+    final_rels = consolidate_homogeneous_relations(final_rels)
+    print(
+        f"   🧬 [STATE SPLIT] 拆分 '{p_name}' -> {[c for c, _, _ in valid_splits]} "
+        f"(新建 {len(created_children)} 个节点，重定向 {moved_count} 条边，保留 {kept_parent_count} 条母节点边)"
+    )
+    return updated_entities, final_rels
+
+
 # =====================================================================
 # 2. 系统总调度管道（增量式累加记忆库与抽取流水线）
 # =====================================================================

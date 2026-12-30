@@ -929,7 +929,7 @@ class BioBrainAgent:
         6. 【彻底删除越级分类 (REMOVE)】：仅用于存在三级以上多级嵌套时的越级分类冗余连线（如 尿路感染包含膀胱炎，膀胱炎包含急性膀胱炎，删除急性膀胱炎与尿路感染之间的越级连线），指令将其彻底删除。
         7. 【标记机制捷径边 (DOWNGRADE)】：针对“机制推导”产生的表象捷径边（A->B且B->C，导致的A->C），将其标记为捷径边进行视觉降级。
 
-        请严格只输出一个合法的 JSON 数组（请逐类完整排查上述适用项，尽可能完整列出所有发现，并将各类建议一并输出在同一数组中，不要只返回单一类型），格式如下（可返回多条指令）：
+        请严格只输出一个合法的 JSON 数组，格式如下（可返回多条指令）：
         [
           {{"action": "MERGE", "target_node": "保留的标准实体", "nodes_to_remove": ["要删掉的冗余实体"], "reason": "说明"}},
           {{"action": "HIERARCHY", "parent": "父节点名称", "child": "子节点名称", "reason": "说明"}},
@@ -956,6 +956,129 @@ class BioBrainAgent:
             return json.loads(clean_json)
         except Exception as e:
             print(f"   ❌ [AI Cleaner] 诊断失败: {e}")
+            return []
+
+    def diagnose_state_splits(self, entities, relations, candidate_nodes=None, output_lang="zh"):
+        """🧬 独立引擎：受控分子状态拆分诊断（与智能洗树解耦，仅审查指定候选节点及其相连边）"""
+        if not entities or not relations:
+            return []
+
+        lang_str = "中文" if "zh" in output_lang else "English"
+        ent_names = {
+            str(e.get("standard_name", "")).strip()
+            for e in entities if isinstance(e, dict) and str(e.get("standard_name", "")).strip()
+        }
+        if candidate_nodes:
+            target_set = {str(n).strip() for n in candidate_nodes if str(n).strip() in ent_names}
+        else:
+            target_set = {n for n in ent_names if not self.parse_entity_state_suffix(n)[1]}
+
+        if not target_set:
+            return []
+
+        # 仅发送目标候选节点及其直接相连边，大幅压缩噪音并聚焦判断
+        compact_rels = []
+        for rel in relations:
+            if not isinstance(rel, dict):
+                continue
+            s = str(rel.get("source", "")).strip()
+            t = str(rel.get("target", "")).strip()
+            r = str(rel.get("relation", "")).strip()
+            if not s or not t or s == t or r == "包含":
+                continue
+            if s in target_set or t in target_set:
+                item = {
+                    "source": s,
+                    "target": t,
+                    "relation": r,
+                    "evidence": str(rel.get("evidence", "")).strip()
+                }
+                conds = rel.get("conditions")
+                if conds:
+                    item["conditions"] = conds
+                compact_rels.append(item)
+
+        if not compact_rels:
+            return []
+
+        prompt = f"""你是一个顶级的生物医药知识图谱架构师。
+        现在请你**只执行一项任务**：审查下方【待检查候选节点】及其【直接相连的关系连线】，判断其中哪些节点因为**内在分子状态分化**而需要拆分为独立的 `母节点 [状态]` 子节点。
+
+        判断原则：
+        1. **应当拆分**：同一个节点在证据中存在明确的**内在修饰位点、突变体/异构体、聚集或剪切形态、或亚细胞区室定位**差异，且不同状态对应不同的调控效应或极性冲突（如同时存在“正作用”与“负作用”，或分别指向不同下游结果）。
+        2. **不要拆分**：如果差异仅来自外生实验背景（如细胞系、动物/疾病模型、实验条件 `conditions`），或证据中并未区分具体分子状态，请保持原节点不拆。
+        3. **保留母节点 & 原样对齐边**：
+           - `parent_node` 必须原样等于输入【待检查候选节点】中的名称；
+           - 子节点 `standard_name` 必须采用 `原母节点名称 [简短状态]` 格式（保留原母节点名不变，系统会自动补齐 `包含` 边）；
+           - 每个子节点的 `edges` 数组必须原样填写要转移过去的**原始连线**（`source`、`target`、`relation` 必须与输入【关系列表】完全一致，不要填拆分后的新子节点名）。
+        4. 如果没有发现确实需要拆分的节点，请直接返回空数组 `[]`。
+
+        请严格只输出一个合法的 JSON 数组，格式如下：
+        [
+          {{
+            "parent_node": "原母节点名称",
+            "splits": [
+              {{
+                "standard_name": "原母节点名称 [简短状态1]",
+                "aliases": [],
+                "edges": [
+                  {{"source": "原边source", "target": "原边target", "relation": "原边relation"}}
+                ]
+              }},
+              {{
+                "standard_name": "原母节点名称 [简短状态2]",
+                "aliases": [],
+                "edges": [
+                  {{"source": "原边source", "target": "原边target", "relation": "原边relation"}}
+                ]
+              }}
+            ],
+            "reason": "使用{lang_str}说明为何按内在分子状态拆分"
+          }}
+        ]
+        🚨 强制要求：
+        - 所有 JSON 键名必须保持英文（'parent_node', 'splits', 'standard_name', 'aliases', 'edges', 'source', 'target', 'relation', 'reason'）；
+        - 节点名与原边 `source`/`target`/`relation` 必须原样复制输入值，严禁翻译或改写；
+        - 只有 `reason` 字段使用【{lang_str}】表达；
+        - 绝对不要输出任何其他解释文字！"""
+
+        payload = (
+            f"【待检查候选节点】:\n{json.dumps(sorted(target_set), ensure_ascii=False)}\n\n"
+            f"【直接相连的关系列表】:\n{json.dumps(compact_rels, ensure_ascii=False)}"
+        )
+
+        try:
+            print(f"   └─ 🧬 [State Splitter] 正在独立审查候选状态节点 (候选={len(target_set)}, 相关边={len(compact_rels)})...")
+            raw_response = self._ask_llm(prompt, payload)
+            clean_json = self._clean_json_string(raw_response)
+            if not clean_json:
+                print("   ⚠️ [State Splitter] 模型未返回有效内容")
+                return []
+            # 局部容错：剥离可能残留的尾逗号并兼容数组提取
+            repaired = re.sub(r',\s*([\]}])', r'\1', clean_json)
+            parsed = None
+            try:
+                parsed = json.loads(repaired)
+            except json.JSONDecodeError:
+                start = repaired.find('[')
+                end = repaired.rfind(']')
+                if start != -1 and end > start:
+                    parsed = json.loads(repaired[start:end + 1])
+                else:
+                    raise
+            if isinstance(parsed, str):
+                parsed = json.loads(parsed)
+            if not isinstance(parsed, list):
+                print(f"   ⚠️ [State Splitter] 返回结果非 JSON 数组，原始片段: {str(raw_response)[:240]}")
+                return []
+            valid = [
+                item for item in parsed
+                if isinstance(item, dict) and str(item.get("parent_node", "")).strip() and isinstance(item.get("splits"), list)
+            ]
+            print(f"   └─ 🧬 [State Splitter] 诊断完成，返回 {len(valid)} 条拆分建议")
+            return valid
+        except Exception as e:
+            print(f"   ❌ [State Splitter] 诊断失败: {e}")
             return []
 
     def generate_pubmed_query(self, nodes_info, context_relations=None):
