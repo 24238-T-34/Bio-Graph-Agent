@@ -1012,15 +1012,32 @@ class BioBrainAgent:
             print(f"   └─ 🤖 [AI Cleaner] 正在进行图谱全局深度诊断 (实体={len(slim_entities)}, 关系={len(slim_relations)}, 字符={len(graph_data)})...")
             raw_response = self._ask_llm(prompt, graph_data)
             parsed = self._parse_json_object(raw_response)
+            if parsed is None and raw_response:
+                # 二次轻量容错：清理对象/数组末尾多余逗号后重试解析
+                repaired = re.sub(r',\s*([}\]])', r'\1', self._clean_json_string(raw_response))
+                parsed = self._parse_json_object(repaired)
             if isinstance(parsed, dict) and parsed.get("action"):
                 parsed = [parsed]
             if isinstance(parsed, list):
                 print(f"   └─ ✅ [AI Cleaner] 诊断返回 {len(parsed)} 条建议。")
                 return parsed
-            print(f"   ⚠️ [AI Cleaner] 诊断未返回 JSON 数组，原始片段: {str(raw_response)[:240]}")
+
+            cleaned_dbg = str(raw_response or "").replace("```json", "").replace("```", "").strip()
+            parse_err = ""
+            try:
+                json.loads(cleaned_dbg)
+            except Exception as je:
+                parse_err = str(je)
+                pos = getattr(je, "pos", None)
+                if pos is not None:
+                    parse_err += f" | 报错上下文: {cleaned_dbg[max(0, pos - 80):pos + 80]!r}"
+            print(
+                f"   ⚠️ [AI Cleaner] 诊断解析失败 (len={len(cleaned_dbg)}, err={parse_err})\n"
+                f"      末尾片段: {cleaned_dbg[-240:]!r}"
+            )
             return []
         except Exception as e:
-            print(f"   ❌ [AI Cleaner] 诊断失败: {e} | 原始片段: {str(raw_response)[:240]}")
+            print(f"   ❌ [AI Cleaner] 诊断失败: {e} | 原始片段: {str(raw_response)[:240]!r}")
             return []
 
     def generate_pubmed_query(self, nodes_info, context_relations=None):
