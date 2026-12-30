@@ -585,7 +585,7 @@ def detect_split_state_candidates(entities: list, relations: list, max_candidate
             continue
         if r in ("正作用", "负作用"):
             pair_pols[(s, t)].add(r)
-        if ev and ev not in ("无", "AI 智能逻辑推导"):
+        if ev and ev not in ("无", "AI 智能逻辑推导") and r != "包含":
             if s in plain_names:
                 ev_by_node[s].append(ev)
             if t in plain_names:
@@ -632,58 +632,146 @@ def execute_split_state(entities: list, relations: list, parent_node: str, split
     - 严格保留母节点原名不变；
     - 新增或复用各独立子状态节点 `splits[i].standard_name` 并自动补齐 `母节点 ─[包含]▶ 子状态节点`；
     - 按 `splits[i].edges` 将匹配边的母节点端点无损重定向至对应子状态节点（保留全部 evidence/conditions/doc_source/weight）；
+    - 支持容错匹配（忽略大小写、子状态名回映射、常见关系词归一及唯一 `(s, t)` 回退），并输出明确日志避免静默空转；
     - 未被任何子状态认领的其余母节点边原样保留，绝不丢边。
     """
     import copy
 
-    p_name = str(parent_node or "").strip()
-    if not p_name or not splits or not isinstance(splits, list):
+    raw_parent = str(parent_node or "").strip()
+    if not raw_parent or not splits or not isinstance(splits, list):
+        print(f"   ⚠️ [SPLIT_STATE] 参数无效，跳过拆分: parent_node={parent_node!r}")
         return entities, relations
 
     ent_map = {
         str(e.get("standard_name", "")).strip(): e
         for e in entities if isinstance(e, dict) and str(e.get("standard_name", "")).strip()
     }
-    parent_ent = ent_map.get(p_name)
+    ent_lower_map = {k.lower(): k for k in ent_map}
+    p_name = raw_parent if raw_parent in ent_map else ent_lower_map.get(raw_parent.lower(), "")
+    parent_ent = ent_map.get(p_name) if p_name else None
     if not parent_ent:
+        print(f"   ⚠️ [SPLIT_STATE] 未找到母节点 '{raw_parent}'，跳过拆分")
         return entities, relations
 
     parent_doc = str(parent_ent.get("doc_source", "AI 智能拆分")).strip() or "AI 智能拆分"
     updated_entities = list(entities)
     updated_relations = list(relations or [])
+    p_lower = p_name.lower()
 
-    # 收集每个合法子状态及其认领的边键 (source, target, relation)
+    def _norm_rel_label(rel_str: str) -> str:
+        val = str(rel_str or "").strip()
+        if val in ("正作用", "负作用", "相关", "包含"):
+            return val
+        vl = val.lower()
+        if any(k in vl for k in ("负作用", "抑制", "负调控", "降低", "减少", "negative", "inhibit", "suppress", "downreg")):
+            return "负作用"
+        if any(k in vl for k in ("正作用", "促进", "激活", "正调控", "升高", "增加", "positive", "activat", "promot", "upreg")):
+            return "正作用"
+        if any(k in vl for k in ("包含", "组成", "属于", "contain", "includ", "part of")):
+            return "包含"
+        if any(k in vl for k in ("相关", "关联", "associat", "correlat", "related")):
+            return "相关"
+        return val
+
+    # 预索引与母节点相连的真实边
+    incident_indices = []
+    incident_by_pair = collections.defaultdict(list)
+    for idx, rel in enumerate(updated_relations):
+        if not isinstance(rel, dict):
+            continue
+        s = str(rel.get("source", "")).strip()
+        t = str(rel.get("target", "")).strip()
+        r = str(rel.get("relation", "")).strip()
+        if s.lower() == p_lower or t.lower() == p_lower:
+            incident_indices.append(idx)
+            incident_by_pair[(s.lower(), t.lower())].append((idx, r))
+
+    def _resolve_claimed_edge_indices(ed_dict, child_names_lower):
+        es = str(ed_dict.get("source", "")).strip()
+        et = str(ed_dict.get("target", "")).strip()
+        er_raw = str(ed_dict.get("relation", "")).strip()
+        if not es or not et:
+            return []
+
+        es_l, et_l = es.lower(), et.lower()
+        # 若模型误将拆分后的子节点名填入 source/target，回映射为母节点名以匹配真实原边
+        if es_l in child_names_lower:
+            es_l = p_lower
+        if et_l in child_names_lower:
+            et_l = p_lower
+        if es_l != p_lower and et_l != p_lower:
+            return []
+
+        pair_cands = incident_by_pair.get((es_l, et_l), [])
+        if not pair_cands:
+            return []
+
+        # Tier 1: 精确 (source, target, relation) 匹配
+        exact = [idx for idx, r in pair_cands if r == er_raw]
+        if exact:
+            return exact
+
+        # Tier 2: 轻量关系词归一匹配
+        er_norm = _norm_rel_label(er_raw)
+        if er_norm:
+            norm_hits = [idx for idx, r in pair_cands if _norm_rel_label(r) == er_norm]
+            if norm_hits:
+                return norm_hits
+
+        # Tier 3: 仅当该 (source, target) 对在母节点上唯一对应 1 条边时允许安全回退
+        if len(pair_cands) == 1:
+            return [pair_cands[0][0]]
+
+        return []
+
+    # 收集每个合法子状态及其成功匹配到的真实边索引
     valid_splits = []
     for sp in splits:
         if not isinstance(sp, dict):
             continue
         raw_name = str(sp.get("standard_name", "")).strip()
-        if not raw_name or raw_name == p_name:
+        if not raw_name or raw_name.lower() == p_lower:
             continue
         sanitized = BioBrainAgent._sanitize_entity_dict([{"standard_name": raw_name, "aliases": sp.get("aliases", [])}])
         if not sanitized:
             continue
         c_name = sanitized[0]["standard_name"]
         c_aliases = sanitized[0]["aliases"]
-        if c_name == p_name:
+        if c_name.lower() == p_lower:
             continue
-        claimed_edges = set()
-        for ed in sp.get("edges", []) or []:
+
+        child_names_lower = {raw_name.lower(), c_name.lower()}
+        matched_indices = set()
+        raw_edges = sp.get("edges", []) or []
+        unmatched_specs = []
+        for ed in raw_edges:
             if not isinstance(ed, dict):
                 continue
-            es = str(ed.get("source", "")).strip()
-            et = str(ed.get("target", "")).strip()
-            er = str(ed.get("relation", "")).strip()
-            if es and et and (es == p_name or et == p_name):
-                claimed_edges.add((es, et, er))
-        if not claimed_edges:
+            hits = _resolve_claimed_edge_indices(ed, child_names_lower)
+            if hits:
+                matched_indices.update(hits)
+            else:
+                unmatched_specs.append(ed)
+
+        if unmatched_specs:
+            print(
+                f"   ⚠️ [SPLIT_STATE] 子节点 '{c_name}' 有 {len(unmatched_specs)} 条认领边未能匹配母节点 '{p_name}' 的现有边: "
+                f"{unmatched_specs}"
+            )
+
+        if not matched_indices:
+            print(f"   ⚠️ [SPLIT_STATE] 子节点 '{c_name}' 匹配到 0 条真实边，跳过创建以避免产生空节点")
             continue
-        valid_splits.append((c_name, c_aliases, claimed_edges))
+        valid_splits.append((c_name, c_aliases, matched_indices))
 
     if not valid_splits:
+        print(
+            f"   ⚠️ [SPLIT_STATE] 母节点 '{p_name}' 的所有拆分项均未匹配到现有边（共 {len(incident_indices)} 条相连边），未执行改动"
+        )
         return entities, relations
 
     # 1. 创建独立子状态节点（不改写母节点）
+    created_children = []
     for c_name, c_aliases, _ in valid_splits:
         if c_name not in ent_map:
             new_ent = {
@@ -693,6 +781,7 @@ def execute_split_state(entities: list, relations: list, parent_node: str, split
             }
             updated_entities.append(new_ent)
             ent_map[c_name] = new_ent
+            created_children.append(c_name)
         else:
             ex_aliases = ent_map[c_name].setdefault("aliases", [])
             for a in c_aliases:
@@ -701,25 +790,32 @@ def execute_split_state(entities: list, relations: list, parent_node: str, split
 
     # 2. 按认领映射无损重定向对应边（多子状态共同认领时克隆副本防丢）
     final_rels = []
-    for rel in updated_relations:
+    moved_count = 0
+    kept_parent_count = 0
+    for idx, rel in enumerate(updated_relations):
         if not isinstance(rel, dict):
             continue
         s = str(rel.get("source", "")).strip()
         t = str(rel.get("target", "")).strip()
-        r = str(rel.get("relation", "")).strip()
-        if s != p_name and t != p_name:
+        if s.lower() != p_lower and t.lower() != p_lower:
             final_rels.append(rel)
             continue
 
-        targets = [c_name for c_name, _, claimed in valid_splits if (s, t, r) in claimed]
+        targets = []
+        for c_name, _, matched_set in valid_splits:
+            if idx in matched_set and c_name not in targets:
+                targets.append(c_name)
+
         if not targets:
             final_rels.append(rel)
+            kept_parent_count += 1
         else:
+            moved_count += 1
             for c_name in targets:
                 cloned = copy.deepcopy(rel)
-                if s == p_name:
+                if s.lower() == p_lower:
                     cloned["source"] = c_name
-                if t == p_name:
+                if t.lower() == p_lower:
                     cloned["target"] = c_name
                 if cloned.get("source") != cloned.get("target"):
                     final_rels.append(cloned)
@@ -735,6 +831,10 @@ def execute_split_state(entities: list, relations: list, parent_node: str, split
             final_rels = merge_hierarchy_relation(final_rels, parent=p_name, child=c_name, reason=split_reason)
 
     final_rels = consolidate_homogeneous_relations(final_rels)
+    print(
+        f"   🧬 [SPLIT_STATE] 拆分 '{p_name}' -> {[c for c, _, _ in valid_splits]} "
+        f"(新建 {len(created_children)} 个节点，重定向 {moved_count} 条边，保留 {kept_parent_count} 条母节点边)"
+    )
     return updated_entities, final_rels
 
 
