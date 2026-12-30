@@ -434,7 +434,7 @@ class BioBrainAgent:
 
         if enable_edge_conditions:
             cond_rule = (
-                "\n        5. 【外生实验条件 `conditions`（选填，宁缺毋滥）】：每条关系额外输出扁平字符串数组 `\"conditions\"`，记录原文明确提及的适用外部背景（如细胞系/组织、物种、基因型背景、体内/体外、处理条件等简短词组）；若原文未提及明确适用背景，输出空数组 `[]`，严禁猜测或填入分子自身状态。"
+                "\n        5. 【外生实验条件 `conditions`（选填，宁缺毋滥）】：每条关系额外输出扁平字符串数组 `\"conditions\"`，仅记录原文明确提及的生物学适用上下文（细胞系/组织、物种、基因型背景、体内/体外模型）；**不填干预手段（敲降/过表达/药物处理）、检测方法或边端点本身**。若原文未提及明确适用上下文，输出空数组 `[]`，严禁猜测。"
             )
             json_example = (
                 '[\n'
@@ -492,15 +492,22 @@ class BioBrainAgent:
                         cand_list = [str(x).strip() for x in raw_conds if x is not None and str(x).strip()]
                     else:
                         cand_list = []
-                    deduped = []
-                    seen = set()
+                    s_low = str(item.get("source", "")).strip().lower()
+                    t_low = str(item.get("target", "")).strip().lower()
+                    deduped = {}
                     for c in cand_list:
                         cl = c.lower()
-                        if cl not in seen and cl not in ("none", "n/a", "null", "无", "未知"):
-                            seen.add(cl)
-                            deduped.append(c)
-                    if deduped:
-                        item["conditions"] = deduped
+                        if cl in ("none", "n/a", "null", "无", "未知") or cl in (s_low, t_low):
+                            continue
+                        ck = re.sub(r'^(?:human|the|a|an)\s+', '', cl)
+                        ck = re.sub(r'\s+(?:neurons?|cells?)$', '', ck)
+                        ck = re.sub(r's$', '', ck)
+                        ck = re.sub(r'[\s\-_]+', ' ', ck).strip() or cl
+                        if ck not in deduped or len(c) < len(deduped[ck]):
+                            deduped[ck] = c
+                    clean_conds = list(deduped.values())
+                    if clean_conds:
+                        item["conditions"] = clean_conds
                     else:
                         item.pop("conditions", None)
             return parsed

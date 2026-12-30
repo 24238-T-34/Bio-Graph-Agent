@@ -4778,6 +4778,14 @@ if uploaded_file and start_button:
                 with open(html_file, "r", encoding="utf-8") as f:
                     st.session_state.html_data = f.read()
 
+                try:
+                    cur_pid = get_current_project_id()
+                    proj_dir = get_project_dir_by_id(cur_pid)
+                    with open(os.path.join(proj_dir, "graph.html"), "w", encoding="utf-8") as pf:
+                        pf.write(st.session_state.html_data)
+                except Exception:
+                    pass
+
                 st.session_state.show_results = True
                 save_local_vault()
             else:

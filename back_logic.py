@@ -49,8 +49,17 @@ def is_mechanism_relation(rel_type: str) -> bool:
     return not is_symmetric_relation(rel_type)
 
 
+def _condition_canonical_key(cond: str) -> str:
+    """生成用于条件去冗余的轻度规范键（忽略前导 human/the/a 与尾部 neuron(s)/cell(s)/复数 s）。"""
+    cl = str(cond).strip().lower()
+    ck = re.sub(r'^(?:human|the|a|an)\s+', '', cl)
+    ck = re.sub(r'\s+(?:neurons?|cells?)$', '', ck)
+    ck = re.sub(r's$', '', ck)
+    return re.sub(r'[\s\-_]+', ' ', ck).strip() or cl
+
+
 def normalize_conditions(raw_conditions) -> list:
-    """清洗并去重边实验条件元数据列表（兼容 list/str/None，保留首次出现的大小写）。"""
+    """清洗并同源去冗余边实验条件列表（兼容 list/str/None，冲突同源项保留更简短表达）。"""
     if not raw_conditions:
         return []
     if isinstance(raw_conditions, str):
@@ -59,15 +68,15 @@ def normalize_conditions(raw_conditions) -> list:
         items = [str(x).strip() for x in raw_conditions if x is not None and str(x).strip()]
     else:
         return []
-    deduped = []
-    seen = set()
+    deduped = {}
     for c in items:
         cl = c.lower()
-        if cl in ("none", "n/a", "null", "无", "未知") or cl in seen:
+        if cl in ("none", "n/a", "null", "无", "未知"):
             continue
-        seen.add(cl)
-        deduped.append(c)
-    return deduped
+        ck = _condition_canonical_key(c)
+        if ck not in deduped or len(c) < len(deduped[ck]):
+            deduped[ck] = c
+    return list(deduped.values())
 
 
 def merge_relation_attributes(target_item: dict, incoming_item: dict) -> dict:
@@ -143,15 +152,17 @@ def merge_relation_attributes(target_item: dict, incoming_item: dict) -> dict:
     if incoming_item.get("is_shortcut") is True or str(incoming_item.get("is_shortcut")).lower() == "true":
         target_item["is_shortcut"] = True
 
-    # 7. 实验条件列表去重合并（兼容旧边无 conditions 字段）
-    merged_conds = normalize_conditions(target_item.get("conditions"))
-    seen_conds = {c.lower() for c in merged_conds}
-    for c in normalize_conditions(incoming_item.get("conditions")):
-        if c.lower() not in seen_conds:
-            seen_conds.add(c.lower())
-            merged_conds.append(c)
+    # 7. 实验条件列表同源去冗余合并（兼容旧边无 conditions 字段，并过滤与端点同名冗余项）
+    endpoint_lows = {
+        str(target_item.get("source", "")).strip().lower(),
+        str(target_item.get("target", "")).strip().lower(),
+    }
+    combined_conds = normalize_conditions(target_item.get("conditions")) + normalize_conditions(incoming_item.get("conditions"))
+    merged_conds = [c for c in normalize_conditions(combined_conds) if c.lower() not in endpoint_lows]
     if merged_conds:
         target_item["conditions"] = merged_conds
+    elif "conditions" in target_item:
+        target_item.pop("conditions", None)
 
     # 8. 假说边标记：仅双方均为假说时才保留 True（真实文献边合并后自动晋升为事实边）
     t_hypo = (target_item.get("is_hypothesis") is True) or (str(target_item.get("is_hypothesis")).lower() == "true")

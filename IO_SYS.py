@@ -379,7 +379,7 @@ class GraphVisualizer:
 
     @staticmethod
     def _normalize_edge_conditions(raw_conditions) -> list:
-        """规整边条件列表（兼容 list/str/None 与旧存档缺省），保持首次出现大小写去重。"""
+        """规整并同源去冗余边条件列表（兼容 list/str/None 与旧存档缺省，冲突同源项保留更简短表达）。"""
         if not raw_conditions:
             return []
         import re
@@ -389,38 +389,67 @@ class GraphVisualizer:
             items = [str(x).strip() for x in raw_conditions if x is not None and str(x).strip()]
         else:
             return []
-        deduped = []
-        seen = set()
+        deduped = {}
         for c in items:
             cl = c.lower()
-            if cl in ("none", "n/a", "null", "无", "未知") or cl in seen:
+            if cl in ("none", "n/a", "null", "无", "未知"):
                 continue
-            seen.add(cl)
-            deduped.append(c)
-        return deduped
+            ck = re.sub(r'^(?:human|the|a|an)\s+', '', cl)
+            ck = re.sub(r'\s+(?:neurons?|cells?)$', '', ck)
+            ck = re.sub(r's$', '', ck)
+            ck = re.sub(r'[\s\-_]+', ' ', ck).strip() or cl
+            if ck not in deduped or len(c) < len(deduped[ck]):
+                deduped[ck] = c
+        return list(deduped.values())
+
+    @staticmethod
+    def _base_family_key(name: str) -> str:
+        """剥离末尾 [state] 及 (总结)/(inferred) 标记，用于识别同母实体家族下的跨状态极性反转。"""
+        import re
+        raw = re.sub(r'\s*\((?:inferred|infferd|总结)\)$', '', str(name or "").strip(), flags=re.IGNORECASE).strip()
+        m = re.match(r'^(.+?)\s*\[([^\[\]]+)\]$', raw)
+        return (m.group(1).strip() if m else raw).lower()
 
     @staticmethod
     def _find_conflict_pairs(relations) -> set:
-        """识别同时存在有向 '正作用' 与 '负作用' 的同向节点对，用于仅在冲突边上显示简短条件标签。"""
-        polarities = {}
+        """
+        识别需在画布直显简短条件标签的极性冲突边对 `(source, target)`：
+        1) 同一有向节点对同时存在 '正作用' 与 '负作用'；
+        2) 同一源节点指向同一母实体家族（如裸名或同母 [state] 子节点）同时存在 '正作用' 与 '负作用'。
+        """
+        pair_pols = {}
+        family_pols = {}
         for item in relations or []:
             if not isinstance(item, dict):
                 continue
             s = str(item.get("source", "")).strip()
             t = str(item.get("target", "")).strip()
             rel = str(item.get("relation", "")).strip()
-            if not s or not t or s == t:
+            if not s or not t or s == t or rel not in ("正作用", "负作用"):
                 continue
-            if rel in ("正作用", "负作用"):
-                polarities.setdefault((s, t), set()).add(rel)
-        return {pair for pair, pols in polarities.items() if len(pols) > 1}
+            pair_pols.setdefault((s, t), set()).add(rel)
+            fam = (s, GraphVisualizer._base_family_key(t))
+            family_pols.setdefault(fam, set()).add(rel)
+
+        conflicts = {pair for pair, pols in pair_pols.items() if len(pols) > 1}
+        for item in relations or []:
+            if not isinstance(item, dict):
+                continue
+            s = str(item.get("source", "")).strip()
+            t = str(item.get("target", "")).strip()
+            rel = str(item.get("relation", "")).strip()
+            if not s or not t or s == t or rel not in ("正作用", "负作用"):
+                continue
+            if len(family_pols.get((s, GraphVisualizer._base_family_key(t)), set())) > 1:
+                conflicts.add((s, t))
+        return conflicts
 
     @staticmethod
-    def _short_condition_label(conds: list, max_len: int = 24) -> str:
-        """生成用于冲突边画布标注的简短条件标签。"""
+    def _short_condition_label(conds: list, max_len: int = 26) -> str:
+        """生成用于冲突边画布标注的简短条件标签（优先仅取第 1 条核心条件，避免 'A / …' 截断）。"""
         if not conds:
             return ""
-        text = conds[0] if len(conds) == 1 else f"{conds[0]} / {conds[1]}"
+        text = str(conds[0]).strip()
         return (text[:max_len - 1] + "…") if len(text) > max_len else text
 
     def generate_html(self, global_entities, global_relations, output_file="bio_knowledge_graph.html",
