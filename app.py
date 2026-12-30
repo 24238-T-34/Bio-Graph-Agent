@@ -11,8 +11,7 @@ from back_logic import (
     consolidate_homogeneous_relations, purify_mechanism_relations,
     merge_coarse_relation_into_target, is_mechanism_relation,
     merge_hierarchy_relation, fold_symmetric_relations,
-    ensure_state_hierarchy_relations,
-    detect_split_state_candidates, execute_split_state
+    ensure_state_hierarchy_relations
 )
 from IO_SYS import (
     extract_paper_title_and_pmid, sanitize_paper_filename,
@@ -1593,8 +1592,6 @@ UI_TEXT = {
                    "en": "🧪 **Purify & Merge**: Purify and merge coarse edge `{src} ─[{rel}]▶ {tgt}` into explicit mechanism (transfer evidence & heat) (Reason: {reason})"},
     "rev_purify_with_target": {"zh": "🧪 **机制提纯合并**: 将 `{src} ─[{rel}]▶ {tgt}` 提纯并入 `[{target_rel}]`（无损转移证据并累加热度）(原因: {reason})",
                                "en": "🧪 **Purify & Merge**: Purify `{src} ─[{rel}]▶ {tgt}` into `[{target_rel}]` (transfer evidence & heat) (Reason: {reason})"},
-    "rev_split_state": {"zh": "🧬 **受控状态拆分**: 保留母节点 `{parent}`，拆出独立状态节点 `{children}`（重定向 {edge_count} 条连线并自动补齐 `[包含]` 边）(原因: {reason})",
-                        "en": "🧬 **Split Molecular State**: Keep parent `{parent}`, create state nodes `{children}` (redirect {edge_count} edge(s) & auto-link `[Contain]`) (Reason: {reason})"},
     "no_reason": {"zh": "未提供原因", "en": "No reason provided"},
     "btn_confirm_pruning": {"zh": "💾 确认执行选中的优化", "en": "💾 Confirm Executing Selected Optimizations"},
     "toast_pruning_exec_done": {"zh": "✅ 优化已完美执行！", "en": "✅ Optimizations executed perfectly!"},
@@ -5426,14 +5423,9 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                     from LLM_SYS import BioBrainAgent
 
                     agent = BioBrainAgent(api_key=current_api_key,model=selected_model_id,base_url=base_url)
-                    split_cands = detect_split_state_candidates(
-                        st.session_state.master_entities,
-                        st.session_state.master_relations
-                    )
                     suggestions = agent.diagnose_graph(st.session_state.master_entities,
                                                        st.session_state.master_relations,
-                                                       output_lang=st.session_state.get("ui_language", "zh"),
-                                                       split_candidates=split_cands)
+                                                       output_lang=st.session_state.get("ui_language", "zh"))
 
                     st.session_state.ai_suggestions = suggestions
                     st.toast(t("toast_pruning_done"), icon="🤖")
@@ -5457,7 +5449,6 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                     "FOLD_SYMMETRIC": 20,
                     "DOWNGRADE": 40,
                     "REMOVE": 50,
-                    "SPLIT_STATE": 90,
                     "PURIFY": 100,
                 }
                 sorted_suggestions = sorted(
@@ -5514,16 +5505,6 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                         # 针对“相关”连线或原因提及机制覆盖/粗糙冗余时默认不勾选
                         if rel in ["相关", "关联"] or "机制覆盖" in str(reason) or "粗糙" in str(reason) or "低信息量" in str(reason):
                             default_checked = False
-                    elif action == "SPLIT_STATE":
-                        parent_node = sug.get("parent_node")
-                        splits = sug.get("splits", []) or []
-                        child_names = [str(sp.get("standard_name", "")).strip() for sp in splits if isinstance(sp, dict) and sp.get("standard_name")]
-                        edge_cnt = sum(len(sp.get("edges", []) or []) for sp in splits if isinstance(sp, dict))
-                        if not parent_node or not child_names:
-                            continue
-                        label = t("rev_split_state").format(parent=parent_node, children=", ".join(child_names), edge_count=edge_cnt, reason=reason)
-                        # 状态拆分属于高侵入结构重塑，默认不勾选，交由学者确认
-                        default_checked = False
                     else:
                         continue
 
@@ -5628,15 +5609,6 @@ if ENABLE_AI_CLEANER and len(st.session_state.master_entities) > 0:
                                 if r.get("source") == act.get("source") and r.get("target") == act.get(
                                         "target") and r.get("relation") == act.get("relation"):
                                     r["is_shortcut"] = True
-
-                        elif act["action"] == "SPLIT_STATE":
-                            st.session_state.master_entities, st.session_state.master_relations = execute_split_state(
-                                st.session_state.master_entities,
-                                st.session_state.master_relations,
-                                parent_node=act.get("parent_node", ""),
-                                splits=act.get("splits", []),
-                                reason=act.get("reason", "")
-                            )
 
                     # 洗树后最终规整：仅执行同种关系去重与对称折叠，保留未勾选的边
                     st.session_state.master_relations = consolidate_homogeneous_relations(
