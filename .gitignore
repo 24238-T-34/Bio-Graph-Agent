@@ -46,5 +46,4 @@ projects/
 *.biokg
 
 # 本地规则库与本体预设配置目录
-ontology_presets/
 rules/

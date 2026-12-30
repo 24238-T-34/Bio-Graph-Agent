@@ -4243,8 +4243,10 @@ with left_col:
         start_button = st.button(t("btn_start_parsing"), use_container_width=True, type="primary")
 
 # 提取触发后持久化文献档案与会话文件列表
+active_doc_hash = ""
 if uploaded_file and start_button:
     file_bytes = uploaded_file.getvalue()
+    active_doc_hash = compute_file_content_hash(file_bytes)
     effective_disp = save_analyzed_paper(uploaded_file.name, file_bytes)
     cur_pid = get_current_project_id()
     if append_mode:
@@ -4675,6 +4677,14 @@ if uploaded_file and start_button:
                 if hasattr(pipeline, "last_figure_transcriptions") and pipeline.last_figure_transcriptions:
                     cur_trans = st.session_state.setdefault("figure_transcriptions", {})
                     cur_trans.update(pipeline.last_figure_transcriptions)
+                # 双锚定文献内容哈希（仅在 Python 侧回填，不传入大模型 Prompt）
+                if active_doc_hash:
+                    for ent in new_entities:
+                        if isinstance(ent, dict) and not ent.get("doc_hash"):
+                            ent["doc_hash"] = active_doc_hash
+                    for rel in new_relations:
+                        if isinstance(rel, dict) and not rel.get("doc_hash"):
+                            rel["doc_hash"] = active_doc_hash
 
             # 阶段二：跨文献实体对齐与全局融合
             if append_mode and len(st.session_state.master_entities) > 0:
