@@ -26,19 +26,47 @@ class BioBrainAgent:
         return raw_str.replace("```json", "").replace("```", "").strip()
 
     def _parse_json_object(self, raw_str: str):
-        """清洗并严格反序列化大模型返回的 JSON 对象或数组，带正则容错提取"""
+        """清洗并严格反序列化大模型返回的 JSON 对象或数组，支持外层文本剥离与二次字符串解包"""
         if not raw_str:
             return None
-        cleaned = raw_str.replace("```json", "").replace("```", "").strip()
+        cleaned = str(raw_str).replace("```json", "").replace("```", "").strip()
         try:
-            return json.loads(cleaned)
-        except Exception:
-            match = re.search(r'(\{.*\}|\[.*\])', cleaned, re.DOTALL)
-            if match:
+            obj = json.loads(cleaned)
+            if isinstance(obj, str):
                 try:
-                    return json.loads(match.group(1))
+                    return json.loads(obj)
                 except Exception:
-                    pass
+                    return obj
+            return obj
+        except Exception:
+            # 按 '[' 与 '{' 首次出现位置选择最外层容器，避免贪婪匹配 '\{.*\}' 切掉数组外层方括号
+            idx_arr = cleaned.find("[")
+            idx_obj = cleaned.find("{")
+            candidates = []
+            if idx_arr != -1 and (idx_obj == -1 or idx_arr < idx_obj):
+                end_arr = cleaned.rfind("]")
+                if end_arr > idx_arr:
+                    candidates.append(cleaned[idx_arr:end_arr + 1])
+            elif idx_obj != -1:
+                end_obj = cleaned.rfind("}")
+                if end_obj > idx_obj:
+                    candidates.append(cleaned[idx_obj:end_obj + 1])
+            if idx_arr != -1 and idx_obj != -1 and idx_obj < idx_arr:
+                end_arr = cleaned.rfind("]")
+                if end_arr > idx_arr:
+                    candidates.append(cleaned[idx_arr:end_arr + 1])
+
+            for cand in candidates:
+                try:
+                    obj = json.loads(cand)
+                    if isinstance(obj, str):
+                        try:
+                            return json.loads(obj)
+                        except Exception:
+                            return obj
+                    return obj
+                except Exception:
+                    continue
         return None
 
     def _ask_llm(self, system_prompt, user_content, model_override=None, max_retries=3, base_delay=2.0):
@@ -924,7 +952,7 @@ class BioBrainAgent:
             split_rule_line = (
                 f"\n        8. 【受控状态拆分 (SPLIT_STATE)】：若候选节点 {json.dumps(list(split_candidates), ensure_ascii=False)} 中确有因**内在修饰位点、突变体、聚集/剪切形态或亚细胞区室定位**导致效应分化/相反的节点，可建议拆出独立 `母节点 [状态]` 子节点（保留原母节点名不变，自动补齐 `包含` 边并重定向对应边）；若差异纯属边上 `conditions`（如细胞系/模型）等外生背景则无需拆分。"
             )
-            split_example_line = ',\n          {{"action": "SPLIT_STATE", "parent_node": "原母节点名称", "splits": [{{"standard_name": "原母节点名称 [简短状态]", "aliases": [], "edges": [{{"source": "原边source", "target": "原边target", "relation": "原边relation"}}]}}], "reason": "说明"}}'
+            split_example_line = ',\n          {"action": "SPLIT_STATE", "parent_node": "原母节点名称", "splits": [{"standard_name": "原母节点名称 [简短状态]", "aliases": [], "edges": [{"source": "原边source", "target": "原边target", "relation": "原边relation"}]}], "reason": "说明"}'
             split_enum_extra = ", SPLIT_STATE"
             split_keys_extra = ", 'parent_node', 'splits', 'standard_name', 'aliases', 'edges'"
 
@@ -984,6 +1012,8 @@ class BioBrainAgent:
             print(f"   └─ 🤖 [AI Cleaner] 正在进行图谱全局深度诊断 (实体={len(slim_entities)}, 关系={len(slim_relations)}, 字符={len(graph_data)})...")
             raw_response = self._ask_llm(prompt, graph_data)
             parsed = self._parse_json_object(raw_response)
+            if isinstance(parsed, dict) and parsed.get("action"):
+                parsed = [parsed]
             if isinstance(parsed, list):
                 print(f"   └─ ✅ [AI Cleaner] 诊断返回 {len(parsed)} 条建议。")
                 return parsed
