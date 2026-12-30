@@ -336,16 +336,15 @@ class PDFProcessor:
                         drawings = page.get_drawings()
                         dw_count = len(drawings)
                         text = page.get_text()
-                        has_fig_kw = bool(re.search(r'(?:fig(?:ure)?\.?\s*\d+|graphical\s+abstract|scheme\s*\d*|pathway|model)', text, re.IGNORECASE))
+                        has_fig_kw = bool(re.search(r'\b(?:fig(?:ure)?\.?\s*\d+|graphical\s+abstract|scheme\s*\d*|pathway|model)\b', text, re.IGNORECASE))
                         is_single = (total_pages == 1)
 
                         is_vector = False
-                        if is_single and dw_count >= 10:
-                            is_vector = True
-                        elif not is_single:
-                            if has_fig_kw and dw_count >= 25:
+                        if is_single:
+                            if (has_fig_kw and dw_count >= 12) or dw_count >= 25:
                                 is_vector = True
-                            elif dw_count >= 75:
+                        else:
+                            if (has_fig_kw and dw_count >= 30) or dw_count >= 150:
                                 is_vector = True
 
                         if is_vector:

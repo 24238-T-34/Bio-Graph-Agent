@@ -1157,8 +1157,11 @@ class BioGraphPipeline:
         vision_chunks = []
         vision_chunk_sources = []
         self.last_figure_transcriptions = {}
-        if vision_strategy and vision_strategy != "off":
-            print(f"👁️ [Pipeline] 启动机制图前置视觉转译 (策略: {vision_strategy}, 关键词: '{vision_keyword}')...")
+        clean_v_kw = str(vision_keyword or "").strip()
+        if vision_strategy == "match" and not clean_v_kw:
+            print("ℹ️ [Pipeline] 机制图精准匹配模式未填写关键词，已跳过视觉嗅探。")
+        elif vision_strategy in ("match", "all"):
+            print(f"👁️ [Pipeline] 启动机制图前置视觉转译 (策略: {vision_strategy}, 关键词: '{clean_v_kw}')...")
             msg_vision_init = (
                 f"📷 [Vision] Sniffing figures in pages {start_page + 1} to {end_page}..."
                 if is_en else
@@ -1171,7 +1174,7 @@ class BioGraphPipeline:
                 start_page=start_page,
                 end_page=end_page,
                 mode=vision_strategy,
-                keyword=vision_keyword
+                keyword=clean_v_kw
             )
 
             if figures:

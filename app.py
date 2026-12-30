@@ -1188,28 +1188,23 @@ def switch_to_project(proj_id: str) -> bool:
         existing_in_target = [get_clean_display_title(f) for f in os.listdir(papers_dir) if os.path.isfile(os.path.join(papers_dir, f))] if os.path.exists(papers_dir) else []
         st.session_state.analyzed_files = canonicalize_project_papers(proj_id, loaded_files + existing_in_target)
 
-        # 步骤 2：重置画布，目标工程有数据则重新生成，为空白工程则销毁画布残留
+        # 步骤 2：重置画布，目标工程有数据则同步当前视觉参数重绘并备份 graph.html，为空白工程则销毁画布残留
         html_file = ".bio_knowledge_graph.html"
+        proj_html = os.path.join(proj_dir, "graph.html")
         if st.session_state.master_entities:
-            from back_logic import GraphVisualizer
-            visualizer = GraphVisualizer()
-            if os.path.exists(html_file):
-                os.remove(html_file)
-            visualizer.generate_html(
-                st.session_state.master_entities,
-                st.session_state.master_relations,
-                output_file=html_file,
-                output_lang=st.session_state.get("ui_language", "zh")
-            )
-            if os.path.exists(html_file):
-                with open(html_file, "r", encoding="utf-8") as f:
-                    st.session_state.html_data = f.read()
             st.session_state.show_results = True
+            redraw_and_update()
+            return True
         else:
             st.session_state.show_results = False
             st.session_state.html_data = ""
             if os.path.exists(html_file):
                 os.remove(html_file)
+            if os.path.exists(proj_html):
+                try:
+                    os.remove(proj_html)
+                except Exception:
+                    pass
 
         # 步骤 3：保存目标工程并更新 active_project_id 配置指针
         save_local_vault()
@@ -3898,12 +3893,14 @@ with left_col:
     uploaded_file = st.file_uploader(t("upload_pdf"), type=["pdf"])
 
     if uploaded_file:
-        # 缓存锁：仅在文件名变更时写入临时文件并解析总页数，避免每次交互 rerun 重复解析大 PDF
-        if "tmp_path" not in st.session_state or st.session_state.get("file_name") != uploaded_file.name:
+        # 缓存锁：仅在文件名或体积变更时写入临时文件并解析总页数，避免每次交互 rerun 重复解析大 PDF 或同名替换后预览不同步
+        cur_file_sig = (uploaded_file.name, getattr(uploaded_file, "size", None))
+        if "tmp_path" not in st.session_state or st.session_state.get("file_sig") != cur_file_sig:
             with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
                 tmp.write(uploaded_file.getvalue())
                 st.session_state["tmp_path"] = tmp.name
                 st.session_state["file_name"] = uploaded_file.name
+                st.session_state["file_sig"] = cur_file_sig
 
             reader = PdfReader(st.session_state["tmp_path"])
             st.session_state["total_pages"] = len(reader.pages)
@@ -4437,29 +4434,23 @@ with right_col:
                 st.session_state.analyzed_files = merged_files
 
                 html_file = ".bio_knowledge_graph.html"
+                proj_html = os.path.join(get_project_dir_by_id(matched_pid), "graph.html")
                 if st.session_state.master_entities:
-                    from back_logic import GraphVisualizer
-                    visualizer = GraphVisualizer()
-                    if os.path.exists(html_file):
-                        os.remove(html_file)
-                    visualizer.generate_html(
-                        st.session_state.master_entities,
-                        st.session_state.master_relations,
-                        output_file=html_file,
-                        output_lang=st.session_state.get("ui_language", "zh")
-                    )
-                    if os.path.exists(html_file):
-                        with open(html_file, "r", encoding="utf-8") as f:
-                            st.session_state.html_data = f.read()
                     st.session_state.show_results = True
+                    # 统一调用 redraw_and_update 同步视觉参数、graph.html 快照与工程存档
+                    redraw_and_update()
                 else:
                     st.session_state.show_results = False
                     st.session_state.html_data = ""
                     if os.path.exists(html_file):
                         os.remove(html_file)
-
-                # 原地以新版本标准格式持久化
-                save_local_vault()
+                    if os.path.exists(proj_html):
+                        try:
+                            os.remove(proj_html)
+                        except Exception:
+                            pass
+                    # 原地以新版本标准格式持久化
+                    save_local_vault()
                 st.session_state.project_uploader_key = f"project_uploader_{uuid.uuid4().hex}"
                 st.toast(t("toast_load_success").format(name=stored_pname), icon="🔄")
                 st.rerun()
