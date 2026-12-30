@@ -55,8 +55,8 @@
 * 🌐 **多模型生态接入**：支持 OpenRouter、腾讯混元、硅基流动等主流云端 API，提供 Base URL 自定义输入；原生支持 **Ollama 本地断网运行**（免密模式），保护极密医学数据。
 * 🌍 **原生全栈中英双语 (i18n)**：侧边栏核心配置内置一键中英文切换，不仅全面覆盖界面文案与操作指引，同时深度对齐图谱节点悬停气泡、Stage 1/2/3 工作台卡片状态机、模体连线极性与文献裁判评语，底层设置双语反查映射守卫彻底杜绝 KeyError。
 * 📚 **权威检索源配置**：内置 PubMed (医学绝对权威) 与 Semantic Scholar (全科 AI 智能极速检索，自带降级防封) 双引擎切换。
-* 👁️ **专职多模态视觉模型独立挂载**：在“高级模型设置”中支持自由跟随主模型 (`auto`)，或独立挂载专职多模态模型（如 Gemini Helium、Gemini 3.8 Flash、Gemini 3.5/2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 或自定义模型 ID），并支持为模型附加自定义后缀（如 `:free`）。
-* 🧠 **OpenRouter 思考等级控制 (`reasoning_effort`)**：在“高级模型设置”中支持按需调节推理思考等级（`auto` / `none` / `minimal` / `low` / `medium` / `high`），默认 `auto` 不传参以遵循模型原生设置（如 `google/gemini-helium` 默认 `high`、`google/gemini-3.8-flash` 默认 `medium`）；显式指定档位时仅在 `base_url` 指向 `openrouter.ai` 下通过 `extra_body={"reasoning": {"effort": ...}}` 透传（对 Ollama 等兼容接口零影响），并将单次请求超时放宽至 `120.0s`。
+* 👁️ **专职多模态视觉模型独立挂载**：在“高级模型设置”中支持自由跟随主模型 (`auto`)，或独立挂载专职多模态模型（如 GPT-6.3 Astra、Gemini Helium、Gemini 3.8 Flash、Gemini 3.5/2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 或自定义模型 ID），并支持为模型附加自定义后缀（如 `:free`）。
+* 🧠 **OpenRouter 思考等级控制 (`reasoning_effort`)**：在“高级模型设置”中支持按需调节推理思考等级（`auto` / `none` / `minimal` / `low` / `medium` / `high`），默认 `auto` 不传参以遵循模型原生设置（如 `google/gemini-helium` 默认 `high`、`google/gemini-3.8-flash` 默认 `medium`、`openai/gpt-6.3-astra` 支持 `low`~`max` 且最低档为 `low`）；显式指定档位时仅在 `base_url` 指向 `openrouter.ai` 下通过 `extra_body={"reasoning": {"effort": ...}}` 透传（对 Ollama 等兼容接口零影响），并将单次请求超时放宽至 `120.0s`。
 * 🛠️ **模块保底开关**：支持自由启闭“专家级数据管理中心”与“AI 智能科研助理”模块。
 * 📚 **历史文献列表**：侧边栏顶层常驻渲染当前工程已绑定的物理文献清单，支持快速查阅。
 
@@ -110,6 +110,8 @@
     在前端通过 **`st.data_editor` 交互式表格**展现“偏题节点处决名单”（含删除勾选框、节点名称、连接邻居、风险等级及 AI 判定依据），点击 `🚨 确认处决勾选节点` 即可一键物理抹除偏题节点并**级联移除其所有关联连线**。
   - 🏷️ **智能文献名称识别与规范化 (Smart Literature Renaming)**：
     在洗树折叠区内点击 `🏷️ 开始识别并重命名`，一键联网检索 PubMed/DOI 获取官方学术大标题，经轻量大模型清洗版权杂质，将随机或哈希命名的 PDF 文件自动重构为学术标准命名（如 `PMID: 35123456 | Article_Title.pdf`），并无感同步图谱实体与关系的全部出处溯源。
+  - 🧬 **独立受控分子状态拆分 (State Splitting)**：
+    位于文献自动重命名模块正下方，**与 7 类 `diagnose_graph` 智能洗树主流程解耦**。系统通过 0-Token 预筛（`detect_split_state_candidates`，扫描同向正负冲突与非 `包含` 边上的修饰/定位/形态关键词）自动预选候选节点并支持 `st.multiselect` 手动增删；点击 `🔍 扫描需拆分的状态节点` 仅将该候选节点及其直接相连的非 `包含` 边发送给独立方法 `diagnose_state_splits(...)`，并在审查表单中**默认不勾选（HITL）+ 逐条预览拟转移连线**。确认后通过 `execute_split_state`（含大小写容错、子节点名回映射、关系词归一与唯一 `(s, t)` 安全回退及终端日志）创建 `母节点 [状态]` 子节点、无损转移对应边并自动补齐 `[包含]` 边。
 * 🔍 **智能拓展 (Smart Expansion)**：选中图谱核心节点，结合已知图谱背景反向生成高级检索式，拉取 PubMed 最新文献送入队列，开启“无人值守自动化融合模式”。
 * 🔗 **智能桥接 (Bridging)**：选中任意两个看似无关的分子，AI 自动遍历寻找隐秘的多步传导路径，或呼叫外网 API 强行探勘未被注意的调控桥梁，直接启发全新选题。
 * 🤖 **问 AI (Ask AI)**：细粒度微上下文机制解说。点击画布上任意节点或连线，提取其微上下文（原文提取证据与文献来源），大模型现场推演并生成详实的生物学机制解读报告，直出标书素材！
@@ -131,7 +133,7 @@
 顶级期刊（Nature、Science、Cell）最高密度的机制结论集中在图文摘要 (Graphical Abstract) 与信号通路机制图 (Pathway Diagrams) 中：
 * **空间邻近聚类合并算法 (`_cluster_page_figures`)**：自动识别 PDF 内部由多个切片、嵌套图层构成的复合位图，并查集聚类消除碎片，以 150-DPI 高清渲染整张复合大图。
 * **均衡适度的矢量机制图检测**：兼顾单页通路海报（`drawings >= 10`）与多页学术论文（含图注关键词 `drawings >= 25`，无图注 `drawings >= 75`），彻底杜绝纯文本页误判，同时绝不拦截正常矢量通路图。
-* **多线程并发转译流水线**：多张候选插图并发调用专职多模态模型（Gemini Helium / 3.8 Flash / 3.5 / 2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 等），秒级完成机制推演并融合至下游实体与关系抽取流；开启 `enable_state_splitting` 时额外提示完整保留具体修饰位点、亚细胞区室及跨区室易位前后各自的作用。
+* **多线程并发转译流水线**：多张候选插图并发调用专职多模态模型（GPT-6.3 Astra / Gemini Helium / 3.8 Flash / 3.5 / 2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 等），秒级完成机制推演并融合至下游实体与关系抽取流；开启 `enable_state_splitting` 时额外提示完整保留具体修饰位点、亚细胞区室及跨区室易位前后各自的作用。
 
 ### ⚡ 八、 切块级局部高纯度闭环流水线与多线程并发解析 (Chunk-Centric & Concurrency)
 * **句末边界对齐切块 (`extract_chunks`)**：按句末标点（`. ` / `。` / `; ` / `；`）或空格回退对齐切块起止边界，消除按固定字符数硬切引发的单词/证据腰斩（如 `r NTA)`），并保证跨重叠区零丢句。
@@ -398,5 +400,5 @@ pip install -r requirements.txt
 * [x] **全系统原生中英双语国际化支持 (Full-Stack Bilingual i18n)**：全界面、图谱悬停气泡与 Stage 1/2/3 工作台卡片状态机中英文双向无缝切换与状态守卫。（✅ **v2.0 已完成并合入主分支**）
 * [x] **抽象表型实体提取与离散结局概念规范总结**：支持细胞与行为表型提取，并规范总结为规范实体与别名回填。（✅ **v2.0 已完成并合入主分支**）
 * [x] **分子状态与亚细胞定位 `[state]` 尾缀受控拆分、Stage 2.5 反思与思考等级控制**：零新 Schema 字段拆分分化状态节点并自动补 `包含` 层级边，新增句末对齐切块、canonical key 去重、冲突别名清理、两遍 `std_map`、Step 2.5 同篇质检反思（去重 + evidence 关系核验）与 OpenRouter `reasoning_effort` 调节。（✅ **v2.0 已完成并合入主分支**）
-* [ ] **智能洗树新增 `SPLIT_STATE`（冲突驱动受控状态拆分，HITL）**：针对跨文献或历史图谱中同节点极性矛盾/多态混杂的候选节点，提出默认不勾选的 `SPLIT_STATE` 拆分方案并自动重定向对应边与补齐 `包含` 边。
+* [x] **独立受控分子状态拆分模块 (State Splitting, HITL)**：从智能洗树主诊断中解耦，置于文献自动重命名正下方；提供 0-Token 冲突/多态候选预筛、独立 `diagnose_state_splits` 聚焦审查、拟转移边逐条预览及容错无损重定向 `execute_split_state`（自动补齐 `包含` 边与日志诊断）。（✅ **v2.0 已完成并合入主分支**）
 * [x] **边属性元数据与实验条件约束气泡 (Edge Metadata & Biological Conditions)**：代码层默认常开独立扁平字段 `"conditions": [...]`（兼容旧存档），无损合并与机制提纯透传，主图/工作台/通路 Tooltip 展示并在正负冲突边直显简短条件标签，`is_hypothesis` 强制虚线区分推演假说与文献事实。（✅ **v2.0 已完成并合入主分支**）

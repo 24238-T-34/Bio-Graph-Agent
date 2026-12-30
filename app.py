@@ -54,7 +54,7 @@ def show_help_dialog():
     Click the ⚙️ **More Settings** popover in the left sidebar for basic configuration:
     * 🌐 **Language:** Toggle between English and Chinese seamlessly at any time.
     * 🌐 **LLM Engine:** Select your API provider (OpenRouter, Tencent Hunyuan, SiliconFlow, custom Base URL, or local **Ollama** offline mode for privacy) and enter your API Key.
-    * 🤖 **Model Selection & Dedicated Vision Model:** Choose the main reasoning model. Expand "Advanced Models" to mount dedicated multimodal vision models (e.g. Gemini Helium, Gemini 3.8 Flash, Gemini 3.5/2.5 Flash-Lite, Hunyuan 4.1 Flash, DeepSeek 4.1 Flash, GLM 5.3 Flash, Qwen 3.8 27B, or custom model IDs), suffix overrides (e.g. `:free`), and OpenRouter **Reasoning Effort** (`auto` / `none` / `minimal` / `low` / `medium` / `high`).
+    * 🤖 **Model Selection & Dedicated Vision Model:** Choose the main reasoning model (including `openai/gpt-6.3-astra`, Gemini Helium, Gemini 3.8 Flash, etc.). Expand "Advanced Models" to mount dedicated multimodal vision models (e.g. GPT-6.3 Astra, Gemini Helium, Gemini 3.8 Flash, Gemini 3.5/2.5 Flash-Lite, Hunyuan 4.1 Flash, DeepSeek 4.1 Flash, GLM 5.3 Flash, Qwen 3.8 27B, or custom model IDs), suffix overrides (e.g. `:free`), and OpenRouter **Reasoning Effort** (`auto` / `none` / `minimal` / `low` / `medium` / `high`; note `gpt-6.3-astra` starts at `low`).
     * 📚 **Smart Retrieval Source:** Choose PubMed (biomedical authority) or Semantic Scholar (multidisciplinary AI search).
     * 🎛️ **Interface Feature Toggles:** Enable or disable 📝 **Manual Editor** and 🤖 **AI Graph Analysis** as needed.
 
@@ -111,6 +111,7 @@ def show_help_dialog():
         * 🔍 *Topology Diagnosis:* LLM scans full-graph logic and evidence to generate review checklists (Merge synonyms, Build hierarchy, Resolve containment deadlocks, Fold symmetric relations, Downgrade shortcuts, Remove transitive edges, Purify coarse relations). Structural repairs are checked by default, while invasive removals and coarse purifications are unchecked by default for researcher decision.
         * ✂️ *Intent-Based Node Cleaning:* Input your research focus; AI reviews nodes with neighbor topology context under 3 risk tiers (Completely Irrelevant, Potentially Irrelevant, Low Relevance) in an interactive `st.data_editor` table. Confirm to purge selected nodes and cascade-delete connected edges.
         * 🏷️ *Smart Paper Title Renaming:* Inside the pruning accordion, click `🏷️ Start Identification & Renaming` to automatically align filenames and citation tags with official PubMed/DOI metadata.
+        * 🧬 *Standalone Molecular State Splitting (State Splitting):* Located directly below paper renaming (decoupled from the 7-action `diagnose_graph` loop). Auto-preselects candidate nodes with conflicting polarities or multi-state evidence (ignoring `包含` links) and lets you edit the selection, run an independent LLM scan, preview exact edge transfers, and confirm (unchecked by default) creating `Parent [state]` nodes with auto-linked `[包含]` edges.
     * 2. 🔍 **Smart Expansion:** Select core anchor nodes to formulate PubMed queries and assimilate new papers in autopilot mode.
     * 3. 🔗 **Smart Bridging:** Select any two molecules; AI explores multi-step cascade routes or queries external literature for hidden bridging mechanisms.
     * 4. 🤖 **Ask AI (Micro-Context Explanation):** Click any node or edge to generate a comprehensive, citation-anchored mechanism report.
@@ -142,7 +143,7 @@ def show_help_dialog():
     点击左侧边栏的 ⚙️ **更多设置** 弹窗进行环境配置：
     * 🌐 **界面语言 (Language)：** 支持中英文随时一键双向无缝切换。
     * 🌐 **大模型引擎：** 选择 API 提供商（OpenRouter、腾讯混元、硅基流动、自定义 Base URL 等）并填入 Key；支持离线隐私模式（选择 **Ollama** 即可在断网环境下处理极密医学数据，免密运行）。
-    * 🤖 **模型选择与专职视觉模型：** 选择主模型；展开“高级模型设置”可独立挂载专职多模态模型（如 Gemini Helium、Gemini 3.8 Flash、Gemini 3.5/2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 或自定义模型 ID）、后缀覆盖（如 `:free`）及 OpenRouter **思考等级**（`auto` / `none` / `minimal` / `low` / `medium` / `high`）。
+    * 🤖 **模型选择与专职视觉模型：** 选择主模型（含 `openai/gpt-6.3-astra`、Gemini Helium、Gemini 3.8 Flash 等）；展开“高级模型设置”可独立挂载专职多模态模型（如 GPT-6.3 Astra、Gemini Helium、Gemini 3.8 Flash、Gemini 3.5/2.5 Flash-Lite、Hunyuan 4.1 Flash、DeepSeek 4.1 Flash、GLM 5.3 Flash、Qwen 3.8 27B 或自定义模型 ID）、后缀覆盖（如 `:free`）及 OpenRouter **思考等级**（`auto` / `none` / `minimal` / `low` / `medium` / `high`；其中 `gpt-6.3-astra` 最低档为 `low`）。
     * 📚 **智能检索源：** 选择 PubMed (医学绝对权威) 或 Semantic Scholar (全科 AI 智能极速检索，自带智能降级防封机制)。
     * 🎛️ **界面功能开关：** 根据需要开启 📝 **手动编辑面板** 与 🤖 **AI 智能图谱分析**。
 
@@ -199,6 +200,7 @@ def show_help_dialog():
         * 🔍 *拓扑结构智能诊断：* 大模型通读全图拓扑与证据，生成 7 类操作审查清单（同义词合并、建立层级、破除循环包含、折叠双向相关、降级捷径边、删除越级连线、机制提纯合并）。高确信度结构修复默认预勾选，侵入性连线删除与粗糙提纯交由学者自主决策勾选，点击确认执行并自动终极去重。
         * ✂️ *意图节点清洗 (Intent-Based Pruning)：* 输入研究焦点，大模型结合邻居拓扑按三级风险（完全无关、可能无关、低关联度）在 `st.data_editor` 交互表格中呈现处决名单，确认后一键物理抹除并级联移除连线。
         * 🏷️ *智能文献名称识别与规范化：* 在洗树折叠区内点击 `🏷️ 开始识别并重命名`，一键联网检索 PubMed/DOI 获取官方学术大标题并无感同步溯源。
+        * 🧬 *独立受控分子状态拆分 (State Splitting)：* 位于文献自动重命名正下方（与 7 类 `diagnose_graph` 智能洗树解耦）。自动预选存在正负冲突或多态证据的候选节点（排除 `包含` 边），支持自由增删候选、独立扫描、逐条预览拟转移连线并默认不勾选确认执行，无损生成 `母节点 [状态]` 并补齐 `[包含]` 边。
     * 2. 🔍 **智能拓展 (Smart Expansion)：** 选定 1~3 个核心锚点，自动反向生成高级检索式从 PubMed 抓取最新文献送入队列无人值守自我生长！
     * 3. 🔗 **智能桥接 (Bridging)：** 选中任意两个看似无关的分子，AI 自动遍历寻找隐秘的多步传导路径或探勘未被注意的调控桥梁。
     * 4. 🤖 **问 AI (微观机制解读报告)：** 点击画布任意节点或连线，提取微上下文证据与来源，大模型现场推演并生成详实的机制解读报告。
@@ -254,6 +256,7 @@ API_PROVIDERS_CONF = {
 CLOUD_MODEL_OPTIONS = [
     ("qwen/qwen3.8-27b", "model_qwen_3_8_27b"),
     ("deepseek/deepseek-v4.1-flash", "model_deepseek_4_1_flash"),
+    ("openai/gpt-6.3-astra", "model_gpt_6_3_astra"),
     ("google/gemini-helium", "model_gemini_helium"),
     ("google/gemini-3.8-flash", "model_gemini_3_8_flash"),
     ("google/gemini-3.5-flash-lite", "model_gemini_3_5_flash_lite"),
@@ -305,6 +308,8 @@ def normalize_model_id(val: str) -> str:
         return "google/gemini-3.5-flash-lite"
     if "gemini-2.5" in val_l or "gemini 2.5" in val_l:
         return "google/gemini-2.5-flash-lite"
+    if "gpt-6.3" in val_l or "astra" in val_l:
+        return "openai/gpt-6.3-astra"
     if "helium" in val_l:
         return "google/gemini-helium"
     if "gemini-3.8" in val_l or "gemini 3.8" in val_l:
@@ -433,10 +438,11 @@ def resolve_vision_model_id(main_model_id, vision_choice, vision_suffix):
     """
     智能解析专职视觉模型 ID：
     - 若指定预设或自定义模型，则直接使用；
-    - 若选择自由跟随，匹配支持多模态视觉输入的主模型（gemini, deepseek, glm, hy4.1, qwen3.8）则跟随主模型，否则安全分流到 gemini-2.5-flash-lite；
+    - 若选择自由跟随，匹配支持多模态视觉输入的主模型（gpt-6.3/astra, gemini, deepseek, glm, hy4.1, qwen3.8）则跟随主模型，否则安全分流到 gemini-2.5-flash-lite；
     - 拼接视觉后缀（若有）。
     """
     preset_map = {
+        "gpt_6_3_astra": "openai/gpt-6.3-astra",
         "gemini_helium": "google/gemini-helium",
         "gemini_3_8_flash": "google/gemini-3.8-flash",
         "gemini_3_5_flash_lite": "google/gemini-3.5-flash-lite",
@@ -459,7 +465,7 @@ def resolve_vision_model_id(main_model_id, vision_choice, vision_suffix):
     else:
         # 自由跟随主模型模式：匹配已知支持多模态视觉输入的模型
         mid = (main_model_id or "").lower()
-        if any(k in mid for k in ["gemini", "deepseek", "glm", "hy4.1", "qwen3.8"]):
+        if any(k in mid for k in ["gpt-6.3", "astra", "gemini", "deepseek", "glm", "hy4.1", "qwen3.8"]):
             base_id = main_model_id
         else:
             base_id = "google/gemini-2.5-flash-lite"
@@ -1305,6 +1311,7 @@ UI_TEXT = {
     "model_hy3": {"zh": "Hunyuan 3 (正式版 - 最强推理)", "en": "Hunyuan 3 (Official - Max Reasoning)"},
     "model_deepseek_4_1_flash": {"zh": "DeepSeek 4.1 Flash (深度求索极速版)", "en": "DeepSeek 4.1 Flash"},
     "model_glm_5_3_f": {"zh": "GLM 5.3 flash(智谱大模型)", "en": "GLM 5.3 flash(Zhipu AI)"},
+    "model_gpt_6_3_astra": {"zh": "GPT-6.3 Astra (OpenAI 旗舰多模态，最低 low)", "en": "GPT-6.3 Astra (OpenAI Flagship, min effort: low)"},
     "model_gemini_helium": {"zh": "Gemini Helium (谷歌旗舰多模态版)", "en": "Gemini Helium"},
     "model_gemini_3_8_flash": {"zh": "Gemini 3.8 Flash (谷歌主力均衡版)", "en": "Gemini 3.8 Flash (Balanced)"},
     "model_gemini_3_5_flash_lite": {"zh": "Gemini 3.5 Flash-Lite (谷歌性价比)", "en": "Gemini 3.5 Flash-Lite "},
@@ -1364,6 +1371,7 @@ UI_TEXT = {
     "sidebar_vision_model_suffix": {"zh": "🏷️ 视觉模型后缀 (可选)", "en": "🏷️ Vision Model Suffix (Optional)"},
     "sidebar_vision_model_suffix_placeholder": {"zh": "如 :free 或完整模型名", "en": "e.g. :free or model ID"},
     "vision_model_auto": {"zh": "🔄 自由跟随主模型 (智能自适应)", "en": "🔄 Auto-follow Main Model"},
+    "vision_model_gpt_6_3_astra": {"zh": "GPT-6.3 Astra (OpenAI 旗舰多模态)", "en": "GPT-6.3 Astra (OpenAI Flagship Multimodal)"},
     "vision_model_gemini_helium": {"zh": "Gemini Helium (高智商旗舰)", "en": "Gemini Helium (Flagship)"},
     "vision_model_gemini_3_8_flash": {"zh": "Gemini 3.8 Flash (均衡多模态)", "en": "Gemini 3.8 Flash (Balanced Multimodal)"},
     "vision_model_gemini_3_5_flash_lite": {"zh": "Gemini 3.5 Flash-Lite (性价比多模态)", "en": "Gemini 3.5 Flash-Lite (Balanced)"},
@@ -2052,6 +2060,7 @@ with st.sidebar:
                 # 1. 专职视觉模型选择
                 vision_model_options = {
                     "auto": t("vision_model_auto"),
+                    "gpt_6_3_astra": t("vision_model_gpt_6_3_astra"),
                     "gemini_helium": t("vision_model_gemini_helium"),
                     "gemini_3_8_flash": t("vision_model_gemini_3_8_flash"),
                     "gemini_3_5_flash_lite": t("vision_model_gemini_3_5_flash_lite"),
@@ -2234,8 +2243,8 @@ UI_TEXT.setdefault("sidebar_reasoning_effort", {
     "en": "🧠 Reasoning Effort (OpenRouter)"
 })
 UI_TEXT.setdefault("sidebar_reasoning_effort_help", {
-    "zh": "仅对 OpenRouter 接口生效。选 auto 时不传参数，遵循模型默认（如 Gemini Helium 默认 high、Gemini 3.8 Flash 默认 medium）；若响应过慢或并发超时，可调至 medium / low / minimal。",
-    "en": "Applies only to OpenRouter. 'auto' omits the parameter to use each model's default (e.g. Gemini Helium defaults to high, Gemini 3.8 Flash to medium). Lower to medium/low/minimal for faster throughput."
+    "zh": "仅对 OpenRouter 接口生效。选 auto 时不传参数，遵循模型默认（如 Gemini Helium 默认 high、Gemini 3.8 Flash 默认 medium）；GPT-6.3 Astra 最低支持档位为 low（不支持 none/minimal）；若响应过慢或并发超时，可调至 medium / low / minimal。",
+    "en": "Applies only to OpenRouter. 'auto' omits the parameter to use each model's default (e.g. Gemini Helium defaults to high, Gemini 3.8 Flash to medium). GPT-6.3 Astra's lowest supported tier is 'low' (no none/minimal). Lower to medium/low/minimal for faster throughput."
 })
 UI_TEXT.setdefault("sidebar_reasoning_effort_preview", {
     "zh": "当前思考等级：",
