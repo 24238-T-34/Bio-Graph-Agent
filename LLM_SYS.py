@@ -26,47 +26,19 @@ class BioBrainAgent:
         return raw_str.replace("```json", "").replace("```", "").strip()
 
     def _parse_json_object(self, raw_str: str):
-        """清洗并严格反序列化大模型返回的 JSON 对象或数组，支持外层文本剥离与二次字符串解包"""
+        """清洗并严格反序列化大模型返回的 JSON 对象或数组，带正则容错提取"""
         if not raw_str:
             return None
-        cleaned = str(raw_str).replace("```json", "").replace("```", "").strip()
+        cleaned = raw_str.replace("```json", "").replace("```", "").strip()
         try:
-            obj = json.loads(cleaned)
-            if isinstance(obj, str):
-                try:
-                    return json.loads(obj)
-                except Exception:
-                    return obj
-            return obj
+            return json.loads(cleaned)
         except Exception:
-            # 按 '[' 与 '{' 首次出现位置选择最外层容器，避免贪婪匹配 '\{.*\}' 切掉数组外层方括号
-            idx_arr = cleaned.find("[")
-            idx_obj = cleaned.find("{")
-            candidates = []
-            if idx_arr != -1 and (idx_obj == -1 or idx_arr < idx_obj):
-                end_arr = cleaned.rfind("]")
-                if end_arr > idx_arr:
-                    candidates.append(cleaned[idx_arr:end_arr + 1])
-            elif idx_obj != -1:
-                end_obj = cleaned.rfind("}")
-                if end_obj > idx_obj:
-                    candidates.append(cleaned[idx_obj:end_obj + 1])
-            if idx_arr != -1 and idx_obj != -1 and idx_obj < idx_arr:
-                end_arr = cleaned.rfind("]")
-                if end_arr > idx_arr:
-                    candidates.append(cleaned[idx_arr:end_arr + 1])
-
-            for cand in candidates:
+            match = re.search(r'(\{.*\}|\[.*\])', cleaned, re.DOTALL)
+            if match:
                 try:
-                    obj = json.loads(cand)
-                    if isinstance(obj, str):
-                        try:
-                            return json.loads(obj)
-                        except Exception:
-                            return obj
-                    return obj
+                    return json.loads(match.group(1))
                 except Exception:
-                    continue
+                    pass
         return None
 
     def _ask_llm(self, system_prompt, user_content, model_override=None, max_retries=3, base_delay=2.0):
@@ -986,58 +958,16 @@ class BioBrainAgent:
         绝对不要输出任何其他解释文字！
         """
 
-        # 瘦身输入载荷：剥离 doc_hash / doc_source / reason 等诊断无关噪音并适度截断超长证据
-        slim_entities = [
-            {"standard_name": e.get("standard_name"), "aliases": e.get("aliases", [])}
-            for e in entities if isinstance(e, dict) and e.get("standard_name")
-        ]
-        slim_relations = []
-        for r in relations:
-            if not isinstance(r, dict):
-                continue
-            item = {
-                "source": r.get("source"),
-                "target": r.get("target"),
-                "relation": r.get("relation"),
-                "evidence": str(r.get("evidence", ""))[:220],
-            }
-            if r.get("conditions"):
-                item["conditions"] = r["conditions"]
-            slim_relations.append(item)
+        # 将当前的图谱数据喂给大模型
+        graph_data = f"【实体列表】:\n{json.dumps(entities, ensure_ascii=False)}\n\n【关系列表】:\n{json.dumps(relations, ensure_ascii=False)}"
 
-        graph_data = f"【实体列表】:\n{json.dumps(slim_entities, ensure_ascii=False)}\n\n【关系列表】:\n{json.dumps(slim_relations, ensure_ascii=False)}"
-
-        raw_response = ""
         try:
-            print(f"   └─ 🤖 [AI Cleaner] 正在进行图谱全局深度诊断 (实体={len(slim_entities)}, 关系={len(slim_relations)}, 字符={len(graph_data)})...")
+            print("   └─ 🤖 [AI Cleaner] 正在进行图谱全局深度诊断...")
             raw_response = self._ask_llm(prompt, graph_data)
-            parsed = self._parse_json_object(raw_response)
-            if parsed is None and raw_response:
-                # 二次轻量容错：清理对象/数组末尾多余逗号后重试解析
-                repaired = re.sub(r',\s*([}\]])', r'\1', self._clean_json_string(raw_response))
-                parsed = self._parse_json_object(repaired)
-            if isinstance(parsed, dict) and parsed.get("action"):
-                parsed = [parsed]
-            if isinstance(parsed, list):
-                print(f"   └─ ✅ [AI Cleaner] 诊断返回 {len(parsed)} 条建议。")
-                return parsed
-
-            cleaned_dbg = str(raw_response or "").replace("```json", "").replace("```", "").strip()
-            parse_err = ""
-            try:
-                json.loads(cleaned_dbg)
-            except Exception as je:
-                parse_err = str(je)
-                pos = getattr(je, "pos", None)
-                if pos is not None:
-                    parse_err += f" | 报错上下文: {cleaned_dbg[max(0, pos - 80):pos + 80]!r}"
-            print(
-                f"   ⚠️ [AI Cleaner] 诊断解析失败 (len={len(cleaned_dbg)}, err={parse_err})\n"
-                f"      末尾片段: {cleaned_dbg[-240:]!r}"
-            )
-            return []
+            clean_json = self._clean_json_string(raw_response)
+            return json.loads(clean_json)
         except Exception as e:
-            print(f"   ❌ [AI Cleaner] 诊断失败: {e} | 原始片段: {str(raw_response)[:240]!r}")
+            print(f"   ❌ [AI Cleaner] 诊断失败: {e}")
             return []
 
     def generate_pubmed_query(self, nodes_info, context_relations=None):
