@@ -1,0 +1,76 @@
+{
+  "_comment": "Gold Standard benchmark template for eval/score_biokg.py. Remove or keep '_comment' safely (ignored by scorer).",
+  "benchmark_name": "tau_cul5_diagnostic_example",
+  "benchmark_type": "synthetic_diagnostic",
+  "entities": [
+    {
+      "canonical": "CUL5",
+      "aliases": ["cullin-5", "cullin 5"],
+      "is_state": false
+    },
+    {
+      "canonical": "tau",
+      "aliases": ["MAPT", "total tau"],
+      "is_state": false
+    },
+    {
+      "canonical": "tau [oligomer]",
+      "aliases": ["oligomeric tau", "tau oligomers"],
+      "is_state": true,
+      "parent": "tau"
+    },
+    {
+      "canonical": "tau [soma]",
+      "aliases": ["somatic tau", "cell body tau"],
+      "is_state": true,
+      "parent": "tau"
+    },
+    {
+      "canonical": "CRL5",
+      "aliases": ["cullin-RING ligase 5"],
+      "is_state": false
+    }
+  ],
+  "relations": [
+    {
+      "source": "CUL5",
+      "target": "tau",
+      "relation": "负作用",
+      "conditions": ["iPSC-derived neurons"],
+      "is_conflict_pair": true,
+      "expected_polarity_group": "CUL5->tau",
+      "evidence_keywords": ["CUL5", "tau", "increased"]
+    },
+    {
+      "source": "CUL5",
+      "target": "tau",
+      "relation": "正作用",
+      "conditions": ["SH-SY5Y"],
+      "is_conflict_pair": true,
+      "expected_polarity_group": "CUL5->tau",
+      "evidence_keywords": ["CUL5", "SH-SY5Y", "tau"]
+    },
+    {
+      "source": "CRL5",
+      "target": "CUL5",
+      "relation": "包含",
+      "conditions": [],
+      "is_conflict_pair": false,
+      "expected_polarity_group": "CRL5->CUL5",
+      "evidence_keywords": ["CRL5", "CUL5", "scaffold"]
+    },
+    {
+      "source": "CUL5",
+      "target": "tau [oligomer]",
+      "relation": "负作用",
+      "conditions": ["iPSC-derived neurons"],
+      "is_conflict_pair": false,
+      "expected_polarity_group": "CUL5->tau [oligomer]",
+      "evidence_keywords": ["CUL5", "oligomer"]
+    }
+  ],
+  "optional_alias_map": {
+    "tau [wt]": "tau [wild-type]",
+    "cul5 [nedd8]": "cul5 [neddylated]"
+  }
+}
