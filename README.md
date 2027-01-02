@@ -384,6 +384,20 @@ pip install -r requirements.txt
 
 运行后在浏览器中打开 Streamlit 界面，在侧边栏填入您的 API Key（或选择本地 Ollama 免密），即可开始上传 PDF 文献，见证动态生物大图谱的自动构建！
 
+### 3. 无前端批处理与离线评测工具 (`CLI/`) & 单元测试 (`tests/`)
+
+仓库现已内置完全独立于 Streamlit 前端的批处理与评测工具链（详细参数见 [`CLI/README.md`](CLI/README.md)）：
+
+* **API Key 配置（云端模型）**：复制 `CLI/.env.example` 为根目录 `.env`（已加入 `.gitignore`，绝不入库）并填入真实 `OPENROUTER_API_KEY`；`CLI/run_benchmark.py` 启动时会自动加载 `.env`。本地 Ollama（`localhost` / `127.0.0.1`）免密直连。
+* **无前端批量跑图 / 多文献增量扩增 (`CLI/run_benchmark.py`)**：支持 `--mode matrix`（多模型/开关消融）与 `--mode scaling`（自然序读取文件夹内 `.pdf`/`.txt` 递增融合并导出 `step_XX.biokg`），可选 `--clean-orphans {none,before,after,both}`、`--prune-model` / `--prune-same-model`（自动全同意 7 类洗树 + 3 条防漏保护）、`--dry-run` 与 `--skip-existing` 断点续跑。
+* **图谱自动评分与多模型对比 (`CLI/score_biokg.py`)**：零 API 调用，支持有无 `--gold`（模板见 `CLI/gold_schema_example.json`）双模式、结构卫生指标、`raw`/`base` 双口径 `conflict_pair_recall`、原文证据命中率、日志融合及多模型 Jaccard 共识表。
+* **扩展曲线与 Naive 基线统计 (`CLI/analyze_scaling.py`)**：零 API 调用，汇总增量 `.biokg`、`pipeline_*.json`、`llm_trace.jsonl` 分阶段峰值/累计 Token、早期事实保留率及 Naive 全文累加基线。
+* **按需结构化评测日志 (`eval_logger.py`)**：默认关闭零开销；通过环境变量 `BIOGRAPH_METRICS=1`、`BIOGRAPH_LOG_PRUNING=1`、`BIOGRAPH_TRACE_LLM=1` 开启，自动按日期落盘至 `.eval_logs/YYYY-MM-DD/`（已忽略）。
+* **核心自动化单元测试 (`tests/`)**：无 LLM 依赖，直接运行：
+  ```bash
+  python -m unittest discover -s tests -v
+  ```
+
 ---
 
 ## 📅 未来计划 (Future Work)
@@ -402,3 +416,4 @@ pip install -r requirements.txt
 * [x] **分子状态与亚细胞定位 `[state]` 尾缀受控拆分、Stage 2.5 反思与思考等级控制**：零新 Schema 字段拆分分化状态节点并自动补 `包含` 层级边，新增句末对齐切块、canonical key 去重、冲突别名清理、两遍 `std_map`、Step 2.5 同篇质检反思（去重 + evidence 关系核验）与 OpenRouter `reasoning_effort` 调节。（✅ **v2.0 已完成并合入主分支**）
 * [x] **独立受控分子状态拆分模块 (State Splitting, HITL)**：从智能洗树主诊断中解耦，置于文献自动重命名正下方；提供 0-Token 冲突/多态候选预筛、独立 `diagnose_state_splits` 聚焦审查、拟转移边逐条预览及容错无损重定向 `execute_split_state`（自动补齐 `包含` 边与日志诊断）。（✅ **v2.0 已完成并合入主分支**）
 * [x] **边属性元数据与实验条件约束气泡 (Edge Metadata & Biological Conditions)**：代码层默认常开独立扁平字段 `"conditions": [...]`（兼容旧存档），无损合并与机制提纯透传，主图/工作台/通路 Tooltip 展示并在正负冲突边直显简短条件标签，`is_hypothesis` 强制虚线区分推演假说与文献事实。（✅ **v2.0 已完成并合入主分支**）
+* [x] **无前端 CLI 批处理与离线评测工具链 (`CLI/`)、评测日志与容错补试**：统一归档 `run_benchmark.py`（`matrix`/`scaling`、`.txt`/`.pdf`、清孤儿、自动洗树、`.env` 自动加载）、`score_biokg.py`、`analyze_scaling.py` 与 `eval_logger.py` 三开关按日期日志；新增默认开启的失败自动补试开关（空响应/坏 JSON/`5xx`/单次在途 `402`、Step 1.5 回退 Step 1、`240s` 超时、精确错误码/`finish_reason` 日志）及本地 Ollama `reasoning_effort` 透传；补全 `tests/` 24 项零 LLM 单元测试与 MIT `LICENSE`。（✅ **v2.0 已完成并合入主分支**）

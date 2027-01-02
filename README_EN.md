@@ -384,6 +384,20 @@ pip install -r requirements.txt
 
 Open the Streamlit interface in your browser, enter your API Key in the sidebar (or run key-free using local Ollama), upload PDFs, and watch your dynamic biological knowledge graph emerge!
 
+### 3. Headless CLI Batch Runner, Offline Evaluation (`CLI/`) & Unit Tests (`tests/`)
+
+The repository includes a Streamlit-free CLI and evaluation toolkit (see [`CLI/README.md`](CLI/README.md) for full examples):
+
+* **API Key Setup (Cloud Models)**: Copy `CLI/.env.example` to `.env` at the repo root (gitignored) and set `OPENROUTER_API_KEY`; `CLI/run_benchmark.py` auto-loads `.env`. Local Ollama (`localhost` / `127.0.0.1`) runs key-free.
+* **Headless Batch Runner (`CLI/run_benchmark.py`)**: Supports `--mode matrix` (multi-model / switch ablations) and `--mode scaling` (naturally sorted `.pdf`/`.txt` folder ingestion exporting `step_XX.biokg`), with `--clean-orphans {none,before,after,both}`, `--prune-model` / `--prune-same-model` (auto-approved 7-action Smart Pruning with all 3 anti-loss guards), `--dry-run`, and `--skip-existing`.
+* **Graph Scorer & Multi-Model Comparison (`CLI/score_biokg.py`)**: Zero LLM calls; supports optional `--gold` (`CLI/gold_schema_example.json`), structural hygiene metrics, `raw`/`base` `conflict_pair_recall`, source-text evidence grounding, log merging, and pairwise Jaccard consensus.
+* **Scaling Curve & Naive Baseline Analyzer (`CLI/analyze_scaling.py`)**: Zero LLM calls; aggregates incremental `.biokg`, `pipeline_*.json`, stage-level `llm_trace.jsonl` tokens, early-fact retention, and estimated Naive cumulative baselines.
+* **Opt-in Structured Eval Logging (`eval_logger.py`)**: Zero overhead when off; toggle `BIOGRAPH_METRICS=1`, `BIOGRAPH_LOG_PRUNING=1`, and `BIOGRAPH_TRACE_LLM=1` to write date-partitioned logs under `.eval_logs/YYYY-MM-DD/` (gitignored).
+* **Core Unit Tests (`tests/`)**: Zero LLM dependency; run directly via:
+  ```bash
+  python -m unittest discover -s tests -v
+  ```
+
 ---
 
 ## 📅 Future Work
@@ -402,3 +416,4 @@ Open the Streamlit interface in your browser, enter your API Key in the sidebar 
 * [x] **Molecular State `[state]` Suffix Splitting, Stage 2.5 Reflection & Reasoning Control**: Zero-Schema suffix splitting with auto `包含` hierarchy linking, sentence-aligned chunking, canonical-key dedup, conflict-alias pruning, two-pass `std_map`, toggleable Stage 2.5 intra-doc reflection, and OpenRouter `reasoning_effort` control. (✅ **v2.0 Completed & Merged**)
 * [x] **Standalone Controlled Molecular State Splitting (State Splitting, HITL)**: Decoupled from Smart Pruning and placed directly below paper renaming; combines 0-token candidate pre-screening, focused `diagnose_state_splits` auditing, per-edge transfer previews, and tolerant lossless `execute_split_state` execution with auto `包含` linking and terminal logs. (✅ **v2.0 Completed & Merged**)
 * [x] **Edge Metadata & Biological Conditions**: Default-on optional flat `"conditions": [...]` field (backward compatible), preserved through merge and purification, rendered in main/workbench/pathway tooltips with direct short labels on conflicting positive/negative edge pairs, plus `is_hypothesis` dashed rendering. (✅ **v2.0 Completed & Merged**)
+* [x] **Headless CLI Toolkit (`CLI/`), Structured Eval Logging & Auto-Retry Safeguards**: Consolidated `run_benchmark.py` (`matrix`/`scaling`, `.txt`/`.pdf`, orphan clean, auto-prune, `.env` auto-load), `score_biokg.py`, `analyze_scaling.py`, and 3-switch date-partitioned `eval_logger.py`; added default-on auto-retry toggle (empty/malformed JSON/`5xx`/single in-flight `402`, Step 1.5 fallback to Step 1, `240s` timeout, explicit error codes & `finish_reason` logging) plus native Ollama `reasoning_effort` passthrough; shipped 24 offline unit tests in `tests/` and MIT `LICENSE`. (✅ **v2.0 Completed & Merged**)
