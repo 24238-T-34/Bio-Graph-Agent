@@ -357,6 +357,7 @@ def load_config():
         "vision_model_suffix": "",
         "custom_vision_model_id": "",
         "reasoning_effort": "auto",
+        "auto_retry_on_failure": True,
         "active_project_id": ""
     }
 
@@ -398,6 +399,7 @@ def load_config():
     try:
         from LLM_SYS import BioBrainAgent
         BioBrainAgent.default_reasoning_effort = st.session_state.get("reasoning_effort", "auto")
+        BioBrainAgent.default_auto_retry = bool(st.session_state.get("auto_retry_on_failure", True))
     except Exception:
         pass
 
@@ -412,6 +414,7 @@ def save_config():
         "concurrency_workers", "ENABLE_EDITOR", "ENABLE_AI_CLEANER", "enable_abstract_entities", "enable_concept_synthesis", "enable_state_splitting", "enable_post_reflection", "ui_language",
         "vision_strategy", "vision_match_keyword", "vision_model_choice", "vision_model_suffix", "custom_vision_model_id",
         "reasoning_effort",
+        "auto_retry_on_failure",
         "active_project_id"
     ]
     disk_config = {}
@@ -2131,6 +2134,23 @@ with st.sidebar:
                 except Exception:
                     pass
 
+                # 5. 失败自动补试开关 (空响应 / 坏 JSON / 5xx / 并发在途 402；跳过真余额不足与 length 截断)
+                if "auto_retry_on_failure" not in st.session_state:
+                    st.session_state["auto_retry_on_failure"] = True
+                selected_auto_retry = st.toggle(
+                    t("sidebar_auto_retry"),
+                    value=bool(st.session_state.get("auto_retry_on_failure", True)),
+                    key="auto_retry_on_failure",
+                    help=t("sidebar_auto_retry_help"),
+                    persist_state="session",
+                    on_change=save_config
+                )
+                try:
+                    from LLM_SYS import BioBrainAgent
+                    BioBrainAgent.default_auto_retry = bool(selected_auto_retry)
+                except Exception:
+                    pass
+
                 # 智能合成最终使用的模型 ID
                 model_suffix = st.session_state.get("model_suffix", "")
                 if model_suffix and model_suffix.strip():
@@ -2252,6 +2272,14 @@ UI_TEXT.setdefault("reasoning_effort_minimal", {"zh": "极简 (minimal)", "en": 
 UI_TEXT.setdefault("reasoning_effort_low", {"zh": "低 (low)", "en": "Low (low)"})
 UI_TEXT.setdefault("reasoning_effort_medium", {"zh": "中 (medium)", "en": "Medium (medium)"})
 UI_TEXT.setdefault("reasoning_effort_high", {"zh": "高 (high)", "en": "High (high)"})
+UI_TEXT.setdefault("sidebar_auto_retry", {
+    "zh": "🔄 失败自动补试（空包 / 坏 JSON / 5xx）",
+    "en": "🔄 Auto-Retry on Failure (Empty / Bad JSON / 5xx)"
+})
+UI_TEXT.setdefault("sidebar_auto_retry_help", {
+    "zh": "默认开启。对偶发空响应、坏 JSON、500/502/503/504 及单次并发在途 402 自动退避补试，且 Step 1.5 失败时回退保留 Step 1 结果；遇真余额不足 (402) 或 finish_reason=length 截断时不盲重试，仅打印具体错误代码。",
+    "en": "On by default. Retries empty responses, malformed JSON, 5xx errors, and a single in-flight 402 collision; falls back to Step 1 if Step 1.5 fails. Never blind-retries true 402 credit exhaustion or finish_reason=length truncation."
+})
 
 
 

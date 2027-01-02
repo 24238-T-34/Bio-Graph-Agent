@@ -881,6 +881,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", required=True, help="Output directory for .biokg snapshots and isolated logs.")
     p.add_argument("--model", default="google/gemini-3.5-flash-lite", help="Model ID for scaling mode.")
     p.add_argument("--reasoning-effort", default="auto", help="OpenRouter reasoning effort (auto/none/minimal/low/medium/high).")
+    p.add_argument("--auto-retry", action=argparse.BooleanOptionalAction, default=True, help="Enable auto-retry on empty responses, bad JSON, 5xx, and single in-flight 402 (default: True).")
     p.add_argument("--base-url", default="https://openrouter.ai/api/v1", help="OpenAI-compatible API base URL.")
     p.add_argument("--api-key-env", default="OPENROUTER_API_KEY", help="Environment variable holding the API key.")
     p.add_argument("--concurrency", type=int, default=4, help="Chunk concurrency workers (scaling mode).")
@@ -907,6 +908,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     _load_dotenv_if_present()
     args = build_parser().parse_args(argv)
+    BioBrainAgent.default_auto_retry = bool(args.auto_retry)
     prune_actions = _parse_prune_actions(args.prune_actions)
     api_key = _resolve_api_key(args.api_key_env, args.base_url, args.dry_run)
     out_dir = Path(args.out_dir)

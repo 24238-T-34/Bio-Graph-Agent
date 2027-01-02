@@ -209,5 +209,151 @@ class TestEvalLogger(unittest.TestCase):
         self.assertTrue(os.path.exists(trace_path))
 
 
+class TestAutoRetryAndErrorHandling(unittest.TestCase):
+    def _make_agent(self, auto_retry=True):
+        import threading
+        from LLM_SYS import BioBrainAgent
+        ag = BioBrainAgent.__new__(BioBrainAgent)
+        ag.model = "mock/model"
+        ag.base_url = "https://openrouter.ai/api/v1"
+        ag.reasoning_effort = "auto"
+        ag.auto_retry = auto_retry
+        ag._tls = threading.local()
+        ag._metrics_lock = threading.Lock()
+        ag.reset_metrics()
+        return ag
+
+    def test_empty_response_retries_when_not_length_and_skips_when_length(self):
+        import io
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+
+        # 1) finish_reason='stop' with empty content => retries and succeeds
+        ag = self._make_agent(auto_retry=True)
+        calls = {"n": 0}
+        def fake_empty_then_ok(**kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=""), finish_reason="stop")],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=0, total_tokens=10),
+                )
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='[{"standard_name": "TP53", "aliases": []}]'), finish_reason="stop")],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=12, total_tokens=22),
+            )
+        ag.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_empty_then_ok)))
+        parsed, _ = ag._ask_json_list("sys", "usr", stage_label="Test")
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(parsed[0]["standard_name"], "TP53")
+
+        # 2) finish_reason='length' with empty content => NEVER blind-retries, logs finish_reason=length
+        ag2 = self._make_agent(auto_retry=True)
+        calls2 = {"n": 0}
+        def fake_length(**kw):
+            calls2["n"] += 1
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=""), finish_reason="length")],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=4096, total_tokens=4106),
+            )
+        ag2.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_length)))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with self.assertRaises(ValueError):
+                ag2._ask_json_list("sys", "usr", stage_label="LenTest")
+        self.assertEqual(calls2["n"], 1)
+        self.assertIn("finish_reason=length", buf.getvalue())
+        self.assertIn("4096", buf.getvalue())
+
+    def test_402_credit_vs_in_flight_and_503_retry(self):
+        import io
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+
+        class FakeHttpError(Exception):
+            def __init__(self, msg, status_code, body=None):
+                super().__init__(msg)
+                self.status_code = status_code
+                self.body = body
+
+        # True 402 insufficient credits => NO retry, logs code=402
+        ag = self._make_agent(auto_retry=True)
+        calls = {"n": 0}
+        def fake_true_402(**kw):
+            calls["n"] += 1
+            raise FakeHttpError("insufficient credits", 402, {"error": {"code": 402, "metadata": {"reason": "insufficient_credits"}}})
+        ag.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_true_402)))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with self.assertRaises(FakeHttpError):
+                ag._ask_llm("s", "u", base_delay=0.0)
+        self.assertEqual(calls["n"], 1)
+        self.assertIn("code=402", buf.getvalue())
+
+        # In-flight 402 => retries once then succeeds
+        ag2 = self._make_agent(auto_retry=True)
+        calls2 = {"n": 0}
+        def fake_inflight_402(**kw):
+            calls2["n"] += 1
+            if calls2["n"] == 1:
+                raise FakeHttpError("in_flight_budget_exhausted", 402, {"error": {"code": 402, "metadata": {"reason": "in_flight_budget_exhausted"}}})
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")])
+        ag2.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_inflight_402)))
+        self.assertEqual(ag2._ask_llm("s", "u", base_delay=0.0), "ok")
+        self.assertEqual(calls2["n"], 2)
+
+        # 503 => retries and succeeds
+        ag3 = self._make_agent(auto_retry=True)
+        calls3 = {"n": 0}
+        def fake_503(**kw):
+            calls3["n"] += 1
+            if calls3["n"] == 1:
+                raise FakeHttpError("Service Unavailable", 503)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ok503"), finish_reason="stop")])
+        ag3.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_503)))
+        self.assertEqual(ag3._ask_llm("s", "u", base_delay=0.0), "ok503")
+        self.assertEqual(calls3["n"], 2)
+
+    def test_bad_json_retry_and_step1_5_fallback_to_step1(self):
+        from types import SimpleNamespace
+
+        # Bad JSON retries once and succeeds
+        ag = self._make_agent(auto_retry=True)
+        calls = {"n": 0}
+        def fake_bad_json(**kw):
+            calls["n"] += 1
+            txt = "{not valid json" if calls["n"] == 1 else '[{"standard_name": "CUL5", "aliases": []}]'
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=txt), finish_reason="stop")])
+        ag.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_bad_json)))
+        parsed, _ = ag._ask_json_list("s", "u", stage_label="JTest")
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(parsed[0]["standard_name"], "CUL5")
+
+        # Step 1.5 fails after retry => falls back to Step 1 entities instead of []
+        ag2 = self._make_agent(auto_retry=True)
+        s_calls = {"n": 0}
+        def fake_s1_ok_s15_bad(**kw):
+            s_calls["n"] += 1
+            if s_calls["n"] == 1:
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='[{"standard_name": "ATG14", "aliases": []}]'), finish_reason="stop")])
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="broken"), finish_reason="stop")])
+        ag2.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_s1_ok_s15_bad)))
+        ents = ag2.extract_entities_with_reflection("ATG14 regulates tau.", use_reflection=True)
+        self.assertEqual(s_calls["n"], 3)  # 1 (Step 1) + 2 (Step 1.5 + 1 retry)
+        self.assertEqual(len(ents), 1)
+        self.assertEqual(ents[0]["standard_name"], "ATG14")
+
+        # When auto_retry=False, bad JSON does NOT retry
+        ag3 = self._make_agent(auto_retry=False)
+        calls3 = {"n": 0}
+        def fake_bad_off(**kw):
+            calls3["n"] += 1
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="broken"), finish_reason="stop")])
+        ag3.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_bad_off)))
+        with self.assertRaises(Exception):
+            ag3._ask_json_list("s", "u", stage_label="OffTest")
+        self.assertEqual(calls3["n"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,15 +12,63 @@ class BioBrainAgent:
     """生物医学知识图谱多任务大模型智能体，负责抽取、对齐、洗树、桥接、视觉转译与假说裁决。"""
 
     default_reasoning_effort = "auto"
+    default_auto_retry = True
 
-    def __init__(self, api_key, base_url="https://openrouter.ai/api/v1", model="tencent/hy3-preview", reasoning_effort=None):
+    def __init__(self, api_key, base_url="https://openrouter.ai/api/v1", model="tencent/hy3-preview", reasoning_effort=None, auto_retry=None):
         self.client = OpenAI(base_url=base_url, api_key=api_key)
         self.base_url = base_url
         self.model = model
         self.reasoning_effort = reasoning_effort
+        self.auto_retry = auto_retry
+        self._tls = threading.local()
         self._metrics_lock = threading.Lock()
         self.reset_metrics()
         print(f"🔧 [System] 已加载底层模型: {self.model}")
+
+    def _is_auto_retry_enabled(self) -> bool:
+        if self.auto_retry is not None:
+            return bool(self.auto_retry)
+        return bool(self.default_auto_retry)
+
+    @staticmethod
+    def _extract_error_meta(exc: Exception):
+        """提取 HTTP 状态码与业务原因码，避免笼统报错。"""
+        status_code = getattr(exc, "status_code", None)
+        reason = ""
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            err_obj = body.get("error", body)
+            if isinstance(err_obj, dict):
+                if status_code is None:
+                    status_code = err_obj.get("code")
+                meta = err_obj.get("metadata")
+                if isinstance(meta, dict) and meta.get("reason"):
+                    reason = str(meta.get("reason"))
+                elif err_obj.get("type"):
+                    reason = str(err_obj.get("type"))
+        err_l = str(exc).lower()
+        if status_code is None:
+            m_code = re.search(r"error code:\s*(\d{3})", err_l)
+            if m_code:
+                status_code = int(m_code.group(1))
+        if not reason:
+            if "in_flight_budget_exhausted" in err_l:
+                reason = "in_flight_budget_exhausted"
+            elif "insufficient" in err_l or "credits" in err_l:
+                reason = "insufficient_credits"
+            elif "timeout" in err_l or "timed out" in err_l:
+                reason = "timeout"
+            elif "connection" in err_l:
+                reason = "connection_error"
+            elif "overloaded" in err_l:
+                reason = "overloaded"
+        parts = []
+        if status_code is not None:
+            parts.append(f"code={status_code}")
+        if reason:
+            parts.append(f"reason={reason}")
+        tag = f"[{', '.join(parts)}] " if parts else ""
+        return status_code, reason, tag
 
     def reset_metrics(self):
         """重置本轮线程安全的运行指标统计。"""
@@ -45,7 +93,7 @@ class BioBrainAgent:
                 "reflection": dict(self._metrics["reflection"]),
             }
 
-    def _record_llm_call(self, target_model, effort, system_prompt, user_content, response_obj=None, raw_content=None, elapsed_sec=0.0, error=None, retries=0, stage="ask_llm"):
+    def _record_llm_call(self, target_model, effort, system_prompt, user_content, response_obj=None, raw_content=None, elapsed_sec=0.0, error=None, retries=0, stage="ask_llm", finish_reason=None, error_code=None):
         prompt_tok = 0
         comp_tok = 0
         total_tok = 0
@@ -96,6 +144,8 @@ class BioBrainAgent:
                 "retries": int(retries or 0),
                 "ok": error is None,
                 "error": str(error) if error is not None else None,
+                "error_code": error_code,
+                "finish_reason": finish_reason,
                 "usage": {
                     "prompt": prompt_tok,
                     "completion": comp_tok,
@@ -141,12 +191,18 @@ class BioBrainAgent:
         elif eff in valid_efforts and ("localhost" in base_url_l or "127.0.0.1" in base_url_l):
             extra_kwargs["reasoning_effort"] = eff
 
+        retry_enabled = self._is_auto_retry_enabled()
+        eff_max_retries = max(1, int(max_retries))
         last_exception = None
         retries_used = 0
+        in_flight_retried = False
+        self._tls.last_finish_reason = None
+        self._tls.last_completion_tokens = None
         t0 = time.perf_counter()
-        for attempt in range(max_retries):
+
+        for attempt in range(eff_max_retries):
             try:
-                # 发起真正的 API 请求（放宽至 120s 避免高思考等级模型并发超时）
+                # 发起真正的 API 请求（放宽至 240s 避免慢思考模型在密集切块误超时）
                 response = self.client.chat.completions.create(
                     model=target_model,
                     messages=[
@@ -154,10 +210,43 @@ class BioBrainAgent:
                         {"role": "user", "content": user_content}
                     ],
                     temperature=0.1,
-                    timeout=120.0,
+                    timeout=240.0,
                     **extra_kwargs
                 )
-                content = response.choices[0].message.content
+                choice = response.choices[0]
+                content = choice.message.content
+                finish_reason = getattr(choice, "finish_reason", None)
+                usage_obj = getattr(response, "usage", None)
+                comp_tokens = getattr(usage_obj, "completion_tokens", None) if usage_obj is not None else None
+                self._tls.last_finish_reason = finish_reason
+                self._tls.last_completion_tokens = comp_tokens
+
+                is_empty = (content is None or not str(content).strip())
+                if is_empty:
+                    if str(finish_reason or "").lower() == "length":
+                        # 思考/输出耗尽上限，不盲目重试以免白烧 Token
+                        print(
+                            f"\n⚠️ [LLM 输出截断] [finish_reason=length, completion_tokens={comp_tokens}] "
+                            "模型思考或输出耗尽上限导致内容为空，已跳过自动重试（建议降低 reasoning_effort）。"
+                        )
+                        self._record_llm_call(
+                            target_model=target_model, effort=eff,
+                            system_prompt=system_prompt, user_content=user_content,
+                            response_obj=response, raw_content=content,
+                            elapsed_sec=time.perf_counter() - t0, retries=retries_used,
+                            stage="ask_llm", finish_reason=finish_reason, error_code="TRUNCATED_LENGTH",
+                        )
+                        return content
+                    if retry_enabled and attempt < eff_max_retries - 1:
+                        retries_used += 1
+                        sleep_time = base_delay * (2 ** attempt)
+                        print(
+                            f"\n⚠️ [LLM 空响应补试] [code=EMPTY_RESPONSE, finish_reason={finish_reason}, completion_tokens={comp_tokens}] "
+                            f"第 {retries_used}/{eff_max_retries - 1} 次退避重试，等待 {sleep_time:.1f}s..."
+                        )
+                        time.sleep(sleep_time)
+                        continue
+
                 self._record_llm_call(
                     target_model=target_model,
                     effort=eff,
@@ -168,17 +257,39 @@ class BioBrainAgent:
                     elapsed_sec=time.perf_counter() - t0,
                     retries=retries_used,
                     stage="ask_llm",
+                    finish_reason=finish_reason,
                 )
                 return content
 
             except Exception as e:
                 last_exception = e
                 err_str = str(e).lower()
-                # 针对限流 429、并发冲突或临时网络连接波动进行指数退避重试
-                if ("429" in err_str or "rate" in err_str or "timeout" in err_str or "connection" in err_str) and attempt < max_retries - 1:
+                status_code, reason, err_tag = self._extract_error_meta(e)
+
+                # 402 区分：真余额不足绝不盲重试；并发在途抢额度最多退避重试 1 次
+                is_true_402 = (status_code == 402 and reason != "in_flight_budget_exhausted" and "in_flight_budget_exhausted" not in err_str)
+                is_in_flight_402 = (status_code == 402 and not is_true_402)
+                is_transient = (
+                    status_code in (429, 500, 502, 503, 504)
+                    or any(k in err_str for k in ("429", "rate", "timeout", "timed out", "connection"))
+                    or (retry_enabled and any(k in err_str for k in ("500", "502", "503", "504", "overloaded")))
+                )
+
+                should_retry = False
+                if not is_true_402 and attempt < eff_max_retries - 1:
+                    if is_in_flight_402 and retry_enabled and not in_flight_retried:
+                        in_flight_retried = True
+                        should_retry = True
+                    elif is_transient:
+                        should_retry = True
+
+                if should_retry:
                     retries_used += 1
                     sleep_time = base_delay * (2 ** attempt)
-                    print(f"\n⚠️ [LLM API 遇到限流或网络波动] 正在进行第 {attempt + 1}/{max_retries} 次指数退避重试，等待 {sleep_time:.1f} 秒... 原因: {e}")
+                    print(
+                        f"\n⚠️ [LLM API 临时异常重试] {err_tag}正在进行第 {attempt + 1}/{eff_max_retries} 次指数退避重试，"
+                        f"等待 {sleep_time:.1f} 秒... 原因: {e}"
+                    )
                     time.sleep(sleep_time)
                     continue
                 else:
@@ -191,12 +302,44 @@ class BioBrainAgent:
                         error=e,
                         retries=retries_used,
                         stage="ask_llm",
+                        error_code=status_code or reason or None,
                     )
-                    # 不可重试异常或重试次数耗尽时输出终端日志并向上抛出
-                    print(f"\n🚨 [LLM API 核心报错] 接口请求失败了！真实死因 -> {e}")
+                    # 不可重试异常或重试次数耗尽时附带错误代码与原因码输出
+                    print(f"\n🚨 [LLM API 核心报错] {err_tag}接口请求失败了！真实死因 -> {e}")
                     raise e
         if last_exception:
             raise last_exception
+
+    def _ask_json_list(self, system_prompt, user_content, stage_label="JSON", max_content_retries=1):
+        """调用 _ask_llm 并校验返回合法 JSON 数组；开启 auto_retry 时对空响应或坏 JSON 补试（不重试 length 截断）。"""
+        attempts = 1 + (max(0, int(max_content_retries)) if self._is_auto_retry_enabled() else 0)
+        last_err = None
+        for idx in range(attempts):
+            raw = self._ask_llm(system_prompt, user_content)
+            fr = getattr(self._tls, "last_finish_reason", None)
+            ct = getattr(self._tls, "last_completion_tokens", None)
+            try:
+                if raw is None or not str(raw).strip():
+                    raise ValueError(f"EMPTY_RESPONSE (finish_reason={fr}, completion_tokens={ct})")
+                cleaned = self._clean_json_string(raw)
+                parsed = json.loads(cleaned)
+                if not isinstance(parsed, list):
+                    raise ValueError(f"NOT_JSON_LIST (type={type(parsed).__name__}, finish_reason={fr})")
+                return parsed, cleaned
+            except Exception as e:
+                last_err = e
+                if str(fr or "").lower() == "length":
+                    print(
+                        f"   ⚠️ [{stage_label}] [finish_reason=length, completion_tokens={ct}] "
+                        "疑似思考耗尽输出上限被截断，不再盲目补试（建议降低 reasoning_effort）。"
+                    )
+                    raise e
+                if idx < attempts - 1:
+                    code = "EMPTY_RESPONSE" if (raw is None or not str(raw).strip()) else ("INVALID_JSON" if isinstance(e, json.JSONDecodeError) else "BAD_FORMAT")
+                    print(f"   ⚠️ [{stage_label}] [code={code}, finish_reason={fr}, completion_tokens={ct}] 返回内容校验失败，正在补试 ({idx + 1}/{attempts - 1})...")
+                    continue
+                raise e
+        raise last_err
 
     def clean_and_sanitize_title(self, candidate_title: str) -> str:
         """极简低消耗清洗：将候选标题输入大模型，严格剔除版权/声明/期刊名/多余标点，消耗仅 ~30-50 tokens"""
@@ -488,10 +631,12 @@ class BioBrainAgent:
         # 日志埋点 1：记录实体初次提取阶段启动
         print("   └─ 🧠 [Step 1/2] 正在进行实体初次提取...")
         try:
-            raw_s1 = self._ask_llm(prompt_s1, text)
-            cleaned_s1 = self._clean_json_string(raw_s1)
+            s1_parsed, cleaned_s1 = self._ask_json_list(prompt_s1, text, stage_label="Step 1/2")
         except Exception as e:
-            print(f"   ❌ [Step 1/2] 请求超时或失败: {e}")
+            _, _, err_tag = self._extract_error_meta(e)
+            fr = getattr(self._tls, "last_finish_reason", None)
+            fr_tag = f"[finish_reason={fr}] " if fr else ""
+            print(f"   ❌ [Step 1/2] {err_tag}{fr_tag}请求或内容校验失败: {e}")
             return []
 
         prompt_s1_5 = f"""你是一个严谨的知识图谱数据清洗专家。
@@ -517,11 +662,9 @@ class BioBrainAgent:
             reflection_input = f"【原始文献】:\n{text}\n\n【初次提取】:\n{cleaned_s1}"
 
             try:
-                raw_final = self._ask_llm(prompt_s1_5, reflection_input)
-                parsed = json.loads(self._clean_json_string(raw_final))  # 将反思后的结果作为最终结果
+                parsed, _ = self._ask_json_list(prompt_s1_5, reflection_input, stage_label="Step 1.5/2")
                 sanitized_final = self._sanitize_entity_dict(parsed, entity_lang=entity_lang)
                 try:
-                    s1_parsed = json.loads(self._clean_json_string(cleaned_s1))
                     s1_names = {
                         str(e.get("standard_name", "")).strip().lower()
                         for e in (s1_parsed if isinstance(s1_parsed, list) else [])
@@ -539,13 +682,14 @@ class BioBrainAgent:
                     pass
                 return sanitized_final
             except Exception as e:
-                print(f"   ❌ [Step 1.5/2] 反思阶段请求失败或超时: {e}")
-                return []
+                _, _, err_tag = self._extract_error_meta(e)
+                fr = getattr(self._tls, "last_finish_reason", None)
+                fr_tag = f"[finish_reason={fr}] " if fr else ""
+                print(f"   ❌ [Step 1.5/2] {err_tag}{fr_tag}反思阶段失败，已安全回退保留 Step 1 结果: {e}")
+                return self._sanitize_entity_dict(s1_parsed, entity_lang=entity_lang)
         else:
             print("    └─ ⏩ [Step 1.5/2] 已关闭自我反思，跳过纠错步骤...")
-            raw_final = cleaned_s1
-            parsed = json.loads(self._clean_json_string(raw_final))
-            return self._sanitize_entity_dict(parsed, entity_lang=entity_lang)
+            return self._sanitize_entity_dict(s1_parsed, entity_lang=entity_lang)
 
     def extract_relations(self, text, entities_list, enable_state_splitting: bool = False, enable_edge_conditions: bool = True):
         """根据实体字典，抽取文本中的实体关系（代码层默认常开可选 `conditions` 实验条件字段）"""
@@ -611,8 +755,7 @@ class BioBrainAgent:
         relation_input = f"【原始文献】:\n{text}\n\n【确定的实体字典】:\n{json.dumps(entities_list, ensure_ascii=False)}"
 
         try:
-            raw_relations = self._ask_llm(prompt_s2, relation_input)
-            parsed = json.loads(self._clean_json_string(raw_relations))
+            parsed, _ = self._ask_json_list(prompt_s2, relation_input, stage_label="Step 2/2")
             if enable_edge_conditions and isinstance(parsed, list):
                 for item in parsed:
                     if not isinstance(item, dict):
@@ -646,7 +789,10 @@ class BioBrainAgent:
                         item.pop("conditions", None)
             return parsed
         except Exception as e:
-            print(f"   ❌ [Step 2/2] 关系抽取阶段请求失败或超时: {e}")
+            _, _, err_tag = self._extract_error_meta(e)
+            fr = getattr(self._tls, "last_finish_reason", None)
+            fr_tag = f"[finish_reason={fr}] " if fr else ""
+            print(f"   ❌ [Step 2/2] {err_tag}{fr_tag}关系抽取阶段失败: {e}")
             return []
 
     def deduplicate_entities_intra_doc(self, entities, enable_state_splitting: bool = False):
