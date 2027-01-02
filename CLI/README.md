@@ -43,7 +43,7 @@ python CLI/run_benchmark.py --mode scaling \
 - `--prune-model <id>` / `--prune-same-model`：自动执行 7 类智能洗树（默认全同意，复用 `app.py` 三条防漏保护），同时输出 `raw.biokg` 与 `pruned.biokg`。
 - `--prune-actions MERGE,HIERARCHY,...`：按需限定允许自动执行的洗树动作子集。
 - `--dry-run` / `--skip-existing` / `--max-runs` / `--max-steps`：成本与断点护栏。
-- API Key 仅从 `--api-key-env`（默认 `OPENROUTER_API_KEY`，兜底 `OPENAI_API_KEY`）读取，绝不落盘。
+- API Key 仅从 `--api-key-env`（默认 `OPENROUTER_API_KEY`，兜底 `OPENAI_API_KEY`）读取，绝不落盘。若根目录存在 `.env`（参考 `CLI/.env.example` 复制到根目录 `.env`，已被 `.gitignore` 忽略），`run_benchmark.py` 会自动加载其中的 `KEY=VALUE`（不会覆盖终端已设环境变量）。
 
 ## 2. `score_biokg.py`（自动评分与对比表）
 

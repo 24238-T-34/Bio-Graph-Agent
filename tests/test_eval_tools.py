@@ -397,6 +397,20 @@ class TestRunBenchmark(unittest.TestCase):
         self.assertTrue((run_dir / "project.biokg").exists())
         self.assertNotIn("secret-should-not-leak", (out_mat / "run_manifest.json").read_text(encoding="utf-8"))
 
+    def test_load_dotenv_if_present(self):
+        import os
+        env_file = self.tmp / ".env"
+        env_file.write_text('# comment\nexport BIOGRAPH_TEST_K1="abc123"\nBIOGRAPH_TEST_K2=xyz\n', encoding="utf-8")
+        os.environ.pop("BIOGRAPH_TEST_K1", None)
+        os.environ["BIOGRAPH_TEST_K2"] = "already_set"
+        try:
+            run_benchmark._load_dotenv_if_present(env_file)
+            self.assertEqual(os.environ.get("BIOGRAPH_TEST_K1"), "abc123")
+            self.assertEqual(os.environ.get("BIOGRAPH_TEST_K2"), "already_set")
+        finally:
+            os.environ.pop("BIOGRAPH_TEST_K1", None)
+            os.environ.pop("BIOGRAPH_TEST_K2", None)
+
 
 if __name__ == "__main__":
     unittest.main()

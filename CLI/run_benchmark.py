@@ -548,6 +548,27 @@ def _run_post_steps(
 # =====================================================================
 # 4. Modes: Matrix & Scaling
 # =====================================================================
+def _load_dotenv_if_present(dotenv_path: Optional[Path] = None) -> None:
+    """Load simple KEY=VALUE pairs from repo-root .env without overriding existing env vars."""
+    p = dotenv_path or (REPO_ROOT / ".env")
+    if not p.is_file():
+        return
+    try:
+        for raw_line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            k, v = line.split("=", 1)
+            key = k.strip()
+            val = v.strip().strip('"').strip("'")
+            if key and val and key not in os.environ:
+                os.environ[key] = val
+    except Exception:
+        pass
+
+
 def _resolve_api_key(api_key_env: str, base_url: str, dry_run: bool) -> str:
     if dry_run:
         return ""
@@ -884,6 +905,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _load_dotenv_if_present()
     args = build_parser().parse_args(argv)
     prune_actions = _parse_prune_actions(args.prune_actions)
     api_key = _resolve_api_key(args.api_key_env, args.base_url, args.dry_run)
