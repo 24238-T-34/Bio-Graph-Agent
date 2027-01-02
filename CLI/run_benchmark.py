@@ -552,7 +552,7 @@ def _resolve_api_key(api_key_env: str, base_url: str, dry_run: bool) -> str:
     if dry_run:
         return ""
     if "localhost" in base_url.lower() or "127.0.0.1" in base_url.lower():
-        return os.environ.get(api_key_env, "") or "ollama"
+        return "ollama"
     key = os.environ.get(api_key_env, "") or os.environ.get("OPENAI_API_KEY", "")
     if not key:
         raise RuntimeError(
