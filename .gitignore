@@ -32,6 +32,7 @@ __pycache__/
 lib/
 .expanded_logs/
 .eval_logs/
+.eval_runs/
 .doc/
 
 # 本地运行时与辅助配置

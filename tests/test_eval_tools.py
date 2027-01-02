@@ -1,4 +1,4 @@
-"""Unit tests for offline eval tools: eval/score_biokg.py and eval/analyze_scaling.py.
+"""Unit tests for offline CLI tools: CLI/score_biokg.py, CLI/analyze_scaling.py, and CLI/run_benchmark.py.
 
 Pure synthetic fixtures in a temporary directory; zero LLM calls, zero network,
 and zero dependency on real projects/ or .eval_logs/.
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval import analyze_scaling, score_biokg
+from CLI import analyze_scaling, run_benchmark, score_biokg
 
 
 class TestScoreBioKG(unittest.TestCase):
@@ -248,6 +248,154 @@ class TestAnalyzeScaling(unittest.TestCase):
             stg, inferred = analyze_scaling.infer_trace_stage("ask_llm", sp, uc)
             self.assertEqual(stg, expected, f"Failed for prompt: {sp[:40]}")
             self.assertTrue(inferred)
+
+
+class TestRunBenchmark(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="biograph_bench_test_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_discover_papers_natural_sort_and_txt_adapter(self):
+        pdir = self.tmp / "papers"
+        pdir.mkdir()
+        for nm in ("paper10.txt", "paper2.txt", "paper1.txt", "ignore.md"):
+            (pdir / nm).write_text("Sentence one. " * 120, encoding="utf-8")
+        found = run_benchmark.discover_papers(str(pdir), [])
+        self.assertEqual([Path(p).name for p in found], ["paper1.txt", "paper2.txt", "paper10.txt"])
+        chunks = run_benchmark._TxtProcessorAdapter(chunk_size=300, overlap=50).extract_chunks(found[0])
+        self.assertGreater(len(chunks), 2)
+        self.assertEqual(run_benchmark._TxtProcessorAdapter().extract_figures(found[0]), [])
+
+    def test_clean_orphans_and_apply_pruning_with_anti_loss_guards(self):
+        ents = [
+            {"standard_name": "A"}, {"standard_name": "B"}, {"standard_name": "ORPHAN"},
+            {"standard_name": "A_dup"},
+        ]
+        rels = [
+            {"source": "A", "target": "B", "relation": "正作用", "evidence": "pos", "doc_source": "p1", "weight": 1},
+            {"source": "A", "target": "B", "relation": "相关", "evidence": "coarse", "doc_source": "p2", "weight": 1},
+            {"source": "A_dup", "target": "B", "relation": "正作用", "evidence": "dup", "doc_source": "p3", "weight": 1},
+        ]
+        # Protection 1: REMOVE on coarse 相关 when mechanism exists => purified, NOT dropped
+        suggestions = [
+            {"action": "MERGE", "target_node": "A", "nodes_to_remove": ["A_dup"], "reason": "syn"},
+            {"action": "REMOVE", "source": "A", "target": "B", "relation": "相关", "reason": "redundant"},
+            {"action": "DOWNGRADE", "source": "A", "target": "B", "relation": "正作用", "reason": "shortcut"},
+        ]
+        pe, pr, exec_idxs = run_benchmark.apply_pruning_actions(ents, rels, suggestions)
+        self.assertEqual(exec_idxs, [0, 2, 1])  # priority order: MERGE(10), DOWNGRADE(40), REMOVE(50)
+        self.assertNotIn("A_dup", {e["standard_name"] for e in pe})
+        self.assertEqual(len(pr), 1)
+        self.assertEqual(pr[0]["relation"], "正作用")
+        self.assertEqual(pr[0]["weight"], 3)
+        self.assertTrue(pr[0].get("is_shortcut"))
+
+        # Orphan cleaning removes ORPHAN
+        cleaned, rem = run_benchmark.clean_orphans(pe, pr)
+        self.assertEqual(rem, 1)
+        self.assertNotIn("ORPHAN", {e["standard_name"] for e in cleaned})
+
+    def test_scaling_and_matrix_mocked_with_dry_run_and_skip_existing(self):
+        pdir = self.tmp / "docs"
+        pdir.mkdir()
+        (pdir / "doc1.txt").write_text("alpha activates beta.", encoding="utf-8")
+        (pdir / "doc2.txt").write_text("beta inhibits gamma.", encoding="utf-8")
+        papers = run_benchmark.discover_papers(str(pdir), [])
+
+        calls = {"extract": 0, "align": 0, "prune": 0}
+
+        class FakeAgent:
+            def __init__(self, api_key, model, base_url, reasoning_effort=None):
+                self.model = model
+                self.reasoning_effort = reasoning_effort
+
+            def align_global_entities(self, *args, **kwargs):
+                calls["align"] += 1
+                return {}
+
+            def diagnose_graph(self, ents, rels, output_lang="zh"):
+                calls["prune"] += 1
+                return [{"action": "HIERARCHY", "parent": "alpha", "child": "beta", "reason": "demo"}]
+
+        class FakePipeline:
+            def __init__(self, api_key, model, base_url, reasoning_effort=None):
+                self.agent = FakeAgent(api_key, model, base_url, reasoning_effort)
+                self.processor = None
+                self.last_figure_transcriptions = {}
+
+            def run(self, path, **kwargs):
+                calls["extract"] += 1
+                if "doc1" in path:
+                    return (
+                        [{"standard_name": "alpha", "doc_source": "doc1.txt"}, {"standard_name": "beta", "doc_source": "doc1.txt"}, {"standard_name": "ORPH1", "doc_source": "doc1.txt"}],
+                        [{"source": "alpha", "target": "beta", "relation": "正作用", "evidence": "alpha activates beta", "doc_source": "doc1.txt", "weight": 1}],
+                    )
+                return (
+                    [{"standard_name": "beta", "doc_source": "doc2.txt"}, {"standard_name": "gamma", "doc_source": "doc2.txt"}],
+                    [{"source": "beta", "target": "gamma", "relation": "负作用", "evidence": "beta inhibits gamma", "doc_source": "doc2.txt", "weight": 1}],
+                )
+
+        # Dry run triggers zero LLM/pipeline calls
+        out_scale = self.tmp / "scale_out"
+        dm = run_benchmark.run_scaling_mode(
+            papers=papers, out_dir=out_scale, model="mock/m1", reasoning_effort="low",
+            switches={"concurrency": 1}, api_key="", base_url="https://openrouter.ai/api/v1",
+            cli_prune_model="mock/pruner", prune_same_model=False, clean_orphans_mode="after",
+            prune_actions=None, trace_llm=False, dry_run=True, skip_existing=True, max_steps=None,
+            pipeline_factory=FakePipeline, agent_factory=FakeAgent,
+        )
+        self.assertEqual(calls["extract"], 0)
+        self.assertEqual(len(dm["steps"]), 2)
+
+        # Real mocked run
+        m1 = run_benchmark.run_scaling_mode(
+            papers=papers, out_dir=out_scale, model="mock/m1", reasoning_effort="low",
+            switches={"concurrency": 1}, api_key="secret-should-not-leak", base_url="https://openrouter.ai/api/v1",
+            cli_prune_model="mock/pruner", prune_same_model=False, clean_orphans_mode="after",
+            prune_actions=None, trace_llm=False, dry_run=False, skip_existing=True, max_steps=None,
+            pipeline_factory=FakePipeline, agent_factory=FakeAgent,
+        )
+        self.assertEqual(calls["extract"], 2)
+        self.assertEqual(calls["align"], 1)
+        self.assertEqual(calls["prune"], 2)
+        step1 = json.loads((out_scale / "step_01.biokg").read_text(encoding="utf-8"))
+        self.assertNotIn("ORPH1", {e["standard_name"] for e in step1["entities"]})
+        extracted_rels = [r for r in step1["relations"] if r["relation"] != "包含"]
+        self.assertTrue(extracted_rels and all(r.get("doc_hash", "").startswith("sha256_") for r in extracted_rels))
+        self.assertNotIn("secret-should-not-leak", (out_scale / "run_manifest.json").read_text(encoding="utf-8"))
+
+        # Re-run with --skip-existing makes zero additional calls
+        calls_before = dict(calls)
+        m2 = run_benchmark.run_scaling_mode(
+            papers=papers, out_dir=out_scale, model="mock/m1", reasoning_effort="low",
+            switches={"concurrency": 1}, api_key="secret-should-not-leak", base_url="https://openrouter.ai/api/v1",
+            cli_prune_model="mock/pruner", prune_same_model=False, clean_orphans_mode="after",
+            prune_actions=None, trace_llm=False, dry_run=False, skip_existing=True, max_steps=None,
+            pipeline_factory=FakePipeline, agent_factory=FakeAgent,
+        )
+        self.assertEqual(calls, calls_before)
+        self.assertTrue(all(s["status"] == "skipped" for s in m2["steps"]))
+
+        # Matrix mode saves raw.biokg, pruned.biokg, project.biokg
+        out_mat = self.tmp / "mat_out"
+        cfg = {
+            "papers": papers[:1],
+            "models": [{"label": "m1", "model": "mock/m1", "reasoning_effort": "low"}],
+            "switch_sets": [{"name": "base", "switches": {"concurrency": 1}}],
+        }
+        mm = run_benchmark.run_matrix_mode(
+            config=cfg, out_dir=out_mat, papers_override=(), api_key="secret-should-not-leak",
+            base_url="https://openrouter.ai/api/v1", cli_prune_model="mock/pruner", prune_same_model=False,
+            clean_orphans_mode="both", prune_actions={"HIERARCHY"}, trace_llm=False, dry_run=False,
+            skip_existing=True, max_runs=None, pipeline_factory=FakePipeline, agent_factory=FakeAgent,
+        )
+        run_dir = out_mat / mm["runs"][0]["run_id"]
+        self.assertTrue((run_dir / "raw.biokg").exists())
+        self.assertTrue((run_dir / "pruned.biokg").exists())
+        self.assertTrue((run_dir / "project.biokg").exists())
+        self.assertNotIn("secret-should-not-leak", (out_mat / "run_manifest.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

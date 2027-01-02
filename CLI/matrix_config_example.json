@@ -1,0 +1,41 @@
+{
+  "_comment": "Template for CLI/run_benchmark.py --mode matrix. Never place API keys in this file.",
+  "papers_folder": "papers_batch",
+  "papers": [],
+  "concurrency": 2,
+  "models": [
+    {
+      "label": "gemini_3_5_fl_med",
+      "model": "google/gemini-3.5-flash-lite",
+      "reasoning_effort": "medium"
+    },
+    {
+      "label": "gemini_helium_med",
+      "model": "google/gemini-helium",
+      "reasoning_effort": "medium"
+    }
+  ],
+  "switch_sets": [
+    {
+      "name": "baseline",
+      "switches": {
+        "use_reflection": true,
+        "enable_state_splitting": false,
+        "enable_post_reflection": false,
+        "enable_edge_conditions": true,
+        "vision_strategy": "off"
+      }
+    },
+    {
+      "name": "full_pipeline",
+      "switches": {
+        "use_reflection": true,
+        "enable_state_splitting": true,
+        "enable_post_reflection": true,
+        "enable_edge_conditions": true,
+        "vision_strategy": "off"
+      },
+      "prune_model": "google/gemini-helium"
+    }
+  ]
+}
