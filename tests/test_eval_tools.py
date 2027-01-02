@@ -233,6 +233,22 @@ class TestAnalyzeScaling(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(len(rows), 3)
 
+    def test_infer_trace_stage_matches_real_prompt_headers(self):
+        cases = [
+            ("你是一个严谨的生物信息学图谱融合专家。\n【现有知识库实体】:\n【新提取的实体】:", "", "align_global_entities"),
+            ("你是一个严谨的生物医学知识图谱实体去重专家。以下是从同一篇文献的多个切块并发提取并汇总后的【实体列表】。", "", "dedup_entities_step2_5a"),
+            ("你是一个严谨的生物医学知识图谱关系核验专家。严格依据 `evidence` 原句本身检查。", "", "verify_relations_step2_5b"),
+            ("审查下方【待检查候选节点】，子节点 standard_name 与 parent_node/splits，edges 含 source/relation", "", "diagnose_state_splits"),
+            ("你是一个严谨且果断的生物医学知识图谱清理专家。根据【核心研究方向】输出 risk_level", "", "prune_nodes_by_intent"),
+            ("你是一个顶级的生物医药知识图谱架构师。进行图谱洗树，FOLD_SYMMETRIC", "", "diagnose_graph"),
+            ("用户将提供一段【原始文献】和一份【初次提取的实体字典】。外科手术级清洗", "", "entity_reflection_step1_5"),
+            ("你是一个计算生物学专家。用户将提供【确定的实体字典】，输出 source/target/relation", "", "extract_relations"),
+        ]
+        for sp, uc, expected in cases:
+            stg, inferred = analyze_scaling.infer_trace_stage("ask_llm", sp, uc)
+            self.assertEqual(stg, expected, f"Failed for prompt: {sp[:40]}")
+            self.assertTrue(inferred)
+
 
 if __name__ == "__main__":
     unittest.main()

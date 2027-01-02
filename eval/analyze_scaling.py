@@ -85,20 +85,51 @@ def infer_trace_stage(raw_stage: str, system_prompt: str, user_content: str) -> 
         return st, False
     sp = str(system_prompt or "")
     uc = str(user_content or "")
-    if "align_global_entities" in sp or "跨文献实体对齐" in sp or ("已有主图谱" in uc and "新抽取" in uc) or "映射表" in sp:
+    if (
+        "align_global_entities" in sp
+        or "生物信息学图谱融合专家" in sp
+        or ("【现有知识库实体】" in sp and "【新提取的实体】" in sp)
+        or "跨文献实体对齐" in sp
+        or ("已有主图谱" in uc and "新抽取" in uc)
+        or "映射表" in sp
+    ):
         return "align_global_entities", True
-    if "Step 2.5b" in sp or "evidence 原句" in sp or "关系核验" in sp:
+    if (
+        "生物医学知识图谱关系核验专家" in sp
+        or "Step 2.5b" in sp
+        or "evidence 原句" in sp
+        or "严格依据 `evidence` 原句" in sp
+        or "关系核验" in sp
+    ):
         return "verify_relations_step2_5b", True
-    if "同篇重复" in sp or "deduplicate" in sp.lower():
+    if (
+        "生物医学知识图谱实体去重专家" in sp
+        or "多个切块并发提取并汇总" in sp
+        or "同篇重复" in sp
+        or "deduplicate" in sp.lower()
+    ):
         return "dedup_entities_step2_5a", True
-    if "自我反思" in sp or "外科手术级" in sp or "初次提取" in uc:
-        return "entity_reflection_step1_5", True
-    if "实体关系" in sp or "调控关系" in sp or "relation" in sp.lower() and "source" in sp.lower():
-        return "extract_relations", True
+    if (
+        "待检查候选节点" in sp
+        or "内在分子状态分化" in sp
+        or "分子状态分化" in sp
+        or "SPLIT_STATE" in sp
+        or ("parent_node" in sp and "splits" in sp)
+    ):
+        return "diagnose_state_splits", True
     if "图谱洗树" in sp or "FOLD_SYMMETRIC" in sp:
         return "diagnose_graph", True
-    if "分子状态分化" in sp or "SPLIT_STATE" in sp:
-        return "diagnose_state_splits", True
+    if "图谱清理专家" in sp or ("risk_level" in sp and "核心研究方向" in sp):
+        return "prune_nodes_by_intent", True
+    if "自我反思" in sp or "外科手术级" in sp or "初次提取的实体字典" in sp or "初次提取" in uc:
+        return "entity_reflection_step1_5", True
+    if (
+        ("确定的实体字典" in sp and "source" in sp.lower())
+        or "实体关系" in sp
+        or "调控关系" in sp
+        or ("relation" in sp.lower() and "source" in sp.lower())
+    ):
+        return "extract_relations", True
     if "生物实体" in sp or "standard_name" in sp:
         return "extract_entities_step1", True
     return st or "ask_llm", False
