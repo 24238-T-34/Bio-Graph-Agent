@@ -135,8 +135,11 @@ class BioBrainAgent:
         eff = str(self.reasoning_effort or self.default_reasoning_effort or "auto").strip().lower()
         valid_efforts = {"none", "minimal", "low", "medium", "high", "xhigh"}
         extra_kwargs = {}
-        if eff in valid_efforts and "openrouter.ai" in str(self.base_url or "").lower():
+        base_url_l = str(self.base_url or "").lower()
+        if eff in valid_efforts and "openrouter.ai" in base_url_l:
             extra_kwargs["extra_body"] = {"reasoning": {"effort": eff}}
+        elif eff in valid_efforts and ("localhost" in base_url_l or "127.0.0.1" in base_url_l):
+            extra_kwargs["reasoning_effort"] = eff
 
         last_exception = None
         retries_used = 0
